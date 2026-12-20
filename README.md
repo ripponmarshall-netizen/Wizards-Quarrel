@@ -27,7 +27,7 @@ values (
   'Your question?',
   array['Option A', 'Option B', 'Option C', 'Option D'],
   1,            -- index of the correct option, 0 to 3
-  'both',       -- 'book', 'film' or 'both'
+  'both',       -- 'book', 'film', 'both' or 'fantastic_beasts'
   'Book 1', 'Film 1',
   null,         -- note shown after answering when the book and film differ
   2             -- difficulty 1 (easy) to 3 (hard)

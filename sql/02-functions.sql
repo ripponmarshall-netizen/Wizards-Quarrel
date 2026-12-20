@@ -2,7 +2,9 @@
 -- Each is security definer: it runs as the table owner, so it can read the
 -- private schema, but it only ever acts for the signed-in player.
 
--- 1. start_duel: resume your unfinished run, or duel a ghost, or start a fresh set
+-- 1. start_duel: resume your unfinished run, or duel a ghost, or start a fresh set.
+--    Players get questions they've never answered first; once the pool runs out,
+--    the ones they saw longest ago come back.
 create or replace function public.start_duel()
 returns table (run_id bigint, opponent_name text, opponent_house smallint,
                opponent_rating int, waiting boolean, next_q smallint)
@@ -27,10 +29,18 @@ begin
 
   if not found then
     -- Find a ghost: finished, someone else's, unchallenged, under 14 days old,
-    -- a set you have never played, and not an owner you've duelled 3 times today
+    -- a set you have never played, not an owner you've duelled 3 times today,
+    -- and with at most one question you've already answered (fewest first)
     select r.* into v_ghost
     from private.runs r
     join public.players p on p.user_id = r.user_id
+    join private.quiz_sets s on s.id = r.set_id
+    cross join lateral (
+      select count(distinct a.question_id) as seen
+      from private.answers a
+      join private.runs mr on mr.id = a.run_id
+      where mr.user_id = v_uid and a.question_id = any (s.question_ids)
+    ) sn
     where r.finished_at is not null
       and r.finished_at > now() - interval '14 days'
       and r.user_id <> v_uid
@@ -41,7 +51,8 @@ begin
            where d.settled_at > now() - interval '1 day'
              and ((d.challenger_id = v_uid and d.ghost_id = r.user_id)
                or (d.ghost_id = v_uid and d.challenger_id = r.user_id))) < 3
-    order by (abs(p.rating - v_rating) > 300), r.finished_at
+      and sn.seen <= 1
+    order by sn.seen, (abs(p.rating - v_rating) > 300), r.finished_at
     limit 1
     for update of r skip locked;
 
@@ -50,17 +61,40 @@ begin
       values (v_ghost.set_id, v_uid, v_ghost.id)
       returning * into v_run;
     else
-      -- No ghost: build a fresh set (2 easy, 2 medium, 1 hard where possible)
+      -- Fresh set: unseen questions first (2 easy, 2 medium, 1 hard),
+      -- then the ones you saw longest ago once the pool runs out
+      with seen as (
+        select a.question_id, max(a.served_at) as last_seen
+        from private.answers a
+        join private.runs mr on mr.id = a.run_id
+        where mr.user_id = v_uid
+        group by a.question_id
+      ), ranked as (
+        select q.id, q.difficulty,
+               row_number() over (partition by q.difficulty
+                                  order by (sn.question_id is not null), sn.last_seen nulls first, random()) as n
+        from private.questions q
+        left join seen sn on sn.question_id = q.id
+        where q.active
+      )
       select array_agg(x.id order by random()) into v_ids
-      from (select q.id, q.difficulty,
-                   row_number() over (partition by q.difficulty order by random()) as n
-            from private.questions q where q.active) x
+      from ranked x
       where (x.difficulty in (1, 2) and x.n <= 2) or (x.difficulty = 3 and x.n = 1);
 
       if coalesce(array_length(v_ids, 1), 0) < 5 then
+        with seen as (
+          select a.question_id, max(a.served_at) as last_seen
+          from private.answers a
+          join private.runs mr on mr.id = a.run_id
+          where mr.user_id = v_uid
+          group by a.question_id
+        )
         select array_agg(y.id) into v_ids
         from (select q.id from private.questions q
-              where q.active order by random() limit 5) y;
+              left join seen sn on sn.question_id = q.id
+              where q.active
+              order by (sn.question_id is not null), sn.last_seen nulls first, random()
+              limit 5) y;
       end if;
       if coalesce(array_length(v_ids, 1), 0) < 5 then
         raise exception 'Not enough questions yet';

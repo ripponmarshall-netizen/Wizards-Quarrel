@@ -27,13 +27,14 @@ create table private.questions (
   prompt text not null,
   options text[] not null check (array_length(options, 1) = 4),
   correct_idx smallint not null check (correct_idx between 0 and 3),
-  source text not null check (source in ('book', 'film', 'both')),
+  source text not null check (source in ('book', 'film', 'both', 'fantastic_beasts')),
   book_ref text,      -- e.g. 'Book 3, ch. 21'
   film_ref text,      -- e.g. 'Film 3'
   reveal_note text,   -- required when book and film differ
   difficulty smallint not null default 2 check (difficulty between 1 and 3),
   active boolean not null default true
 );
+create unique index questions_prompt_key on private.questions (lower(prompt));
 
 -- The 5 questions both sides of a duel answer
 create table private.quiz_sets (

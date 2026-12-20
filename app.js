@@ -392,7 +392,7 @@ function renderReveal(q, choice, res) {
   state.duel.myTotal = res.run_score;
   state.duel.ghostTotal += res.ghost_points || 0;
   const o = state.duel.opponent;
-  const tagText = { book: 'Book', film: 'Film', both: 'Book and film' }[res.source] || res.source;
+  const tagText = { book: 'Book', film: 'Film', both: 'Book and film', fantastic_beasts: 'Fantastic Beasts' }[res.source] || res.source;
   const refs = [res.book_ref, res.film_ref].filter(Boolean).join(' · ');
 
   let verdict;
