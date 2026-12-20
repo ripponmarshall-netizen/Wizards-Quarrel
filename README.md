@@ -17,6 +17,20 @@ The database URL in `app.js` is meant to be public. It contains no password. Nev
 
 - `sql/01-schema.sql`: tables, grants and row-level security.
 - `sql/02-functions.sql`: `start_duel`, `next_question`, `submit_answer`, `my_duels`, `house_cup`, `my_player`, plus the internal `settle_duel`.
+- `sql/03-flags.sql`: flagging questions for review.
+- `sql/04-house-names.sql`: the four house names and colours.
+- `sql/05-guest.sql`: guest play (already applied to the Neon database).
+
+## Guest play
+
+Anyone can pick a house and play without an account. Neon Auth has no guest sign-in, so `guest_start(house)` creates a guest player and returns a long random token once; the database keeps only its hash, and the site keeps the token in the browser. The game functions take it as `p_guest_token`. A signed-in session always wins over a token.
+
+To stop throwaway guests gaming the rankings:
+
+- Guests play practice duels against signed-in players' recorded runs. The run isn't used up, nobody's rating changes and no house earns points.
+- Guest runs are never served to signed-in players, guests are hidden from the player rankings, and guest flags don't count towards hiding a question.
+- A guest's games and wins count on their own row. Their rating stays at 1200.
+- After creating an account, `claim_guest(token, name)` turns the guest into a full player with the same house and duel history.
 
 Questions live only in the database (`private.questions`), never in this repo, because the repo is public. Add questions in the Neon SQL Editor:
 
