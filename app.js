@@ -22,6 +22,7 @@ const state = {
   guestToken: readGuestToken(),
   houses: [],
   tab: 'players',
+  hallAll: false,   // Hall of Fame: false shows the top 10, true the top 100
   duel: null,
   timer: null,
   introTimer: null,
@@ -392,8 +393,9 @@ function renderLobby() {
         ${badge(p.house_id, 52)}
         <div>
           <h1>${esc(p.display_name)}</h1>
-          <span class="muted small">${esc(houseById(p.house_id)?.name || '')}</span>
+          <span class="muted small">${esc(houseById(p.house_id)?.name || '')}${p.is_guest ? '' : ' · <span id="myTitle">…</span>'}</span>
         </div>
+        ${p.is_guest ? '' : '<button id="nameBtn" class="ghost-btn spacer" type="button">Name</button>'}
       </div>
       <div class="stats">
         <div class="stat"><b>${p.is_guest ? '–' : fmt(p.rating)}</b><span>Rating</span></div>
@@ -417,11 +419,66 @@ function renderLobby() {
   document.getElementById('duelBtn').onclick = startDuel;
   loadRoundCard(document.getElementById('roundCard'));
   if (p.is_guest) document.getElementById('saveBtn').onclick = () => renderSignIn('create');
+  else {
+    document.getElementById('nameBtn').onclick = renderNameSettings;
+    loadMyTitle();
+  }
   renderBoards(document.getElementById('boards'));
 }
 
+async function loadMyTitle() {
+  const el = document.getElementById('myTitle');
+  try {
+    const s = await rpcOne('my_standing');
+    if (!el || !s) return;
+    el.textContent = s.place ? `${s.title}, ${ordinal(Number(s.place))} of ${fmt(s.ranked_players)}` : s.title;
+  } catch {
+    if (el) el.textContent = 'Wand-Bearer';
+  }
+}
+
+// ---------- your name in the Hall of Fame ----------
+
+function renderNameSettings() {
+  const p = state.player;
+  window.scrollTo(0, 0);
+  app.innerHTML = `
+    <section class="stack">
+      <span class="eyebrow">Your name</span>
+      <h1 class="page-title">How others see you</h1>
+      <p class="muted">In duels, opponents only ever see your house. This name is for the Hall of Fame and the nightly round leaderboard.</p>
+    </section>
+    <section class="panel stack">
+      <div>
+        <label for="newName">Display name, 3 to 20 characters</label>
+        <input id="newName" maxlength="20" value="${esc(p.display_name)}">
+      </div>
+      <label class="row" for="showName" style="gap:10px">
+        <input id="showName" type="checkbox" ${p.show_name !== false ? 'checked' : ''} style="width:auto">
+        <span>Show my name publicly. When off, you appear as Anonymous with your house.</span>
+      </label>
+      <button id="saveName" class="btn" type="button">Save</button>
+      <div id="nameError" class="error hidden"></div>
+    </section>
+    <button id="nameBack" class="btn secondary" type="button">Back home</button>`;
+  document.getElementById('nameBack').onclick = route;
+  document.getElementById('saveName').onclick = async (ev) => {
+    const name = document.getElementById('newName').value.trim();
+    if (name.length < 3) return showError('nameError', new Error('Names need 3 to 20 characters'));
+    ev.target.disabled = true;
+    const { error } = await db.from('players')
+      .update({ display_name: name, show_name: document.getElementById('showName').checked })
+      .eq('user_id', p.user_id);
+    if (error) {
+      ev.target.disabled = false;
+      return showError('nameError', error);
+    }
+    route();
+  };
+}
+
 async function renderBoards(el) {
-  const tabs = [['players', 'Players'], ['cup', 'House cup']];
+  const tabs = [['players', 'Hall of Fame'], ['cup', 'House cup']];
   if (state.user || isGuest()) tabs.push(['mine', 'My duels']);
   if (!tabs.some(([k]) => k === state.tab)) state.tab = 'players';
 
@@ -437,7 +494,11 @@ async function renderBoards(el) {
 
   const body = el.querySelector('#boardBody');
   try {
-    if (state.tab === 'players') body.innerHTML = await playersBoard();
+    if (state.tab === 'players') {
+      body.innerHTML = await hallBoard();
+      const more = body.querySelector('#hallMore');
+      if (more) more.onclick = () => { state.hallAll = !state.hallAll; renderBoards(el); };
+    }
     if (state.tab === 'cup') body.innerHTML = await cupBoard();
     if (state.tab === 'mine') body.innerHTML = await myDuelsBoard();
   } catch (e) {
@@ -445,45 +506,43 @@ async function renderBoards(el) {
   }
 }
 
-async function playersBoard() {
-  const { data, error } = await db.from('players')
-    .select('display_name, house_id, rating, games, wins')
-    .gte('games', 1)
-    .order('rating', { ascending: false })
-    .limit(50);
-  if (error) throw error;
-  if (!data.length) return '<p class="muted">No finished duels yet. Be the first on the board.</p>';
+// Hall of Fame: signed-in players by rating, with titles. Top 10 up front, top 100 on tap.
+// Players who hide their name come back from the server as "Anonymous".
+async function hallBoard() {
+  const rows = await rpc('hall_of_fame', withGuest({ p_limit: state.hallAll ? 100 : 10 }));
+  if (!rows?.length) return '<p class="muted">No finished duels yet. Be the first in the Hall of Fame.</p>';
 
-  const mine = state.player?.display_name;
-  const sub = (r) => `${r.wins} win${r.wins === 1 ? '' : 's'} from ${r.games}${r.games < 5 ? ' · provisional' : ''}`;
-  const row = (r, i) => `
-    <div class="list-row ${r.display_name === mine ? 'me-row' : ''}">
-      <span class="rank">${i + 1}</span>
+  const sub = (r) => `${r.title} · ${r.wins} win${r.wins === 1 ? '' : 's'} from ${r.games}${r.games < 5 ? ', provisional' : ''}`;
+  const row = (r) => `
+    <div class="list-row ${r.is_me ? 'me-row' : ''}">
+      <span class="rank">${r.place}</span>
       ${dot(r.house_id)}
-      <span class="who"><b>${esc(r.display_name)}${r.display_name === mine ? ' (you)' : ''}</b><small>${esc(sub(r))}</small></span>
+      <span class="who"><b>${esc(r.name)}${r.is_me ? ' (you)' : ''}</b><small>${esc(sub(r))}</small></span>
       <span class="num">${fmt(r.rating)}</span>
     </div>`;
 
   let podium = '';
-  let rest = data;
-  if (data.length >= 3) {
-    const slot = (r, place, cls, colour) => `
+  let rest = rows;
+  if (rows.length >= 3) {
+    const slot = (r, cls, colour) => `
       <div class="${cls}">
-        <span class="place" style="color:${colour}">${ordinal(place)}</span>
-        <b>${esc(r.display_name)}</b>
+        <span class="place" style="color:${colour}">${ordinal(Number(r.place))}</span>
+        <b>${esc(r.name)}${r.is_me ? ' (you)' : ''}</b>
+        <small class="muted">${esc(r.title)}</small>
         <span class="rating">${dot(r.house_id)} ${fmt(r.rating)}</span>
       </div>`;
     podium = `<div class="podium">
-      ${slot(data[1], 2, '', '#c9ced8')}
-      ${slot(data[0], 1, 'first', 'var(--brass)')}
-      ${slot(data[2], 3, '', '#d9a27a')}
+      ${slot(rows[1], '', '#c9ced8')}
+      ${slot(rows[0], 'first', 'var(--brass)')}
+      ${slot(rows[2], '', '#d9a27a')}
     </div>`;
-    rest = data.slice(3);
+    rest = rows.slice(3);
   }
-  const offset = data.length - rest.length;
+  const canExpand = state.hallAll || rows.length >= 10;
   return `${podium}
-    ${rest.length ? `<div class="list">${rest.map((r, i) => row(r, i + offset)).join('')}</div>` : ''}
-    <p class="muted small center">Ratings count as settled after five duels.</p>`;
+    ${rest.length ? `<div class="list">${rest.map(row).join('')}</div>` : ''}
+    ${canExpand ? `<button id="hallMore" class="btn secondary" type="button">${state.hallAll ? 'Show the top 10' : 'Show the top 100'}</button>` : ''}
+    <p class="muted small center">Titles: Headmaster for 1st, Deputy Head for 2nd and 3rd, Prefect to 10th, Duellist to 25th, Spellwright to 50th, Apprentice to 100th, then Wand-Bearer.</p>`;
 }
 
 async function cupBoard() {
