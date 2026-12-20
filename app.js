@@ -9,6 +9,7 @@ const QUESTIONS_PER_DUEL = 5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 56;
 
 const db = createClient(DB_URL, { auth: { allowAnonymous: true } });
+const GUEST_KEY = 'wq_guest_token';
 
 const app = document.getElementById('app');
 const signOutBtn = document.getElementById('signOutBtn');
@@ -16,6 +17,7 @@ const signOutBtn = document.getElementById('signOutBtn');
 const state = {
   user: null,
   player: null,
+  guestToken: readGuestToken(),
   houses: [],
   tab: 'players',
   duel: null,
@@ -40,6 +42,27 @@ const WANDS_PATH = 'M4 20L16 8M20 20L8 8M16 8l1-4 3 3-4 1M8 8L7 4 4 7l4 1';
 
 // ---------- helpers ----------
 
+// ---------- guest play ----------
+// A guest gets a long random token from the server once. It lives only in this
+// browser and stands in for a sign-in on every game call. Losing it loses the guest.
+
+function readGuestToken() {
+  try { return localStorage.getItem(GUEST_KEY); } catch { return null; }
+}
+
+function setGuestToken(token) {
+  state.guestToken = token || null;
+  try {
+    if (token) localStorage.setItem(GUEST_KEY, token);
+    else localStorage.removeItem(GUEST_KEY);
+  } catch { /* private browsing: the guest lasts for this visit only */ }
+}
+
+const isGuest = () => !state.user && !!state.guestToken;
+
+// Adds the guest token to a game call when playing as a guest
+const withGuest = (args = {}) => (isGuest() ? { ...args, p_guest_token: state.guestToken } : args);
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
 ));
@@ -50,6 +73,7 @@ function friendly(message) {
   if (/players_display_name_key|duplicate key/i.test(message)) return 'That name is already taken. Try another.';
   if (/invalid.*(credentials|email or password)/i.test(message)) return 'Wrong email or password.';
   if (/Not enough questions/i.test(message)) return 'The question bank is still being filled. Try again soon.';
+  if (/Sign in or play as a guest first/i.test(message)) return 'Your guest session has ended. Play as a guest again or sign in.';
   return message;
 }
 
@@ -135,15 +159,68 @@ async function route() {
   clearTimer();
   window.scrollTo(0, 0);
   signOutBtn.classList.toggle('hidden', !state.user);
-  if (!state.user) return renderSignIn();
+  if (!state.user && !state.guestToken) return renderSignIn();
   try {
-    state.player = (await rpc('my_player'))?.[0] ?? null;
+    state.player = (await rpc('my_player', withGuest()))?.[0] ?? null;
   } catch (e) {
     app.innerHTML = `<div class="error">${esc(errText(e))}</div>`;
     return;
   }
-  if (!state.player) return renderProfile();
-  renderLobby();
+
+  if (!state.user) {
+    // Guest: a token the server no longer knows means the guest is gone
+    if (!state.player) {
+      setGuestToken(null);
+      return renderSignIn();
+    }
+    return renderLobby();
+  }
+
+  if (state.player) {
+    // Signed in to an account that already plays: the guest isn't needed any more
+    if (state.guestToken) setGuestToken(null);
+    return renderLobby();
+  }
+  // A new account made while playing as a guest takes over the guest's player
+  if (state.guestToken) return claimGuest(state.user?.name);
+  renderProfile();
+}
+
+async function claimGuest(name) {
+  try {
+    state.player = (await rpc('claim_guest', { p_guest_token: state.guestToken, p_display_name: name || null }))?.[0] ?? null;
+    setGuestToken(null);
+    return route();
+  } catch (e) {
+    const message = errText(e);
+    if (/could not be found/i.test(message)) {
+      setGuestToken(null);
+      return renderProfile();
+    }
+    return renderClaimName(friendly(message));
+  }
+}
+
+// Shown when the name from sign-up is taken: pick another, keep the guest's history
+function renderClaimName(problem) {
+  app.innerHTML = `
+    <section class="stack">
+      <span class="eyebrow">Almost there</span>
+      <h1 class="page-title">Pick your player name</h1>
+      <p class="muted">Your account is ready. Your guest duels, house and wins come with you.</p>
+    </section>
+    <div>
+      <label for="claimName">Display name, 3 to 20 characters</label>
+      <input id="claimName" maxlength="20" value="${esc(state.user?.name || '')}">
+    </div>
+    <button id="claimBtn" class="btn" type="button">Save my progress</button>
+    <div id="claimError" class="error ${problem ? '' : 'hidden'}">${esc(problem || '')}</div>`;
+  document.getElementById('claimBtn').onclick = (ev) => {
+    const name = document.getElementById('claimName').value.trim();
+    if (name.length < 3) return showError('claimError', new Error('Pick a name with at least 3 characters.'));
+    ev.target.disabled = true;
+    claimGuest(name);
+  };
 }
 
 signOutBtn.addEventListener('click', async () => {
@@ -157,12 +234,16 @@ signOutBtn.addEventListener('click', async () => {
 
 function renderSignIn(mode = 'signin') {
   const creating = mode === 'create';
+  const saving = !!state.guestToken;
   app.innerHTML = `
-    <section class="hero">
+    ${saving ? `<section class="stack">
+      <span class="eyebrow">Save your progress</span>
+      <p class="muted">Create an account and your guest duels, house and wins come with you. Signing in to an account you already have keeps that account's player instead.</p>
+    </section>` : `<section class="hero">
       <div class="sigils">${[1, 2, 3, 4].map((id) => badge(id, 40)).join('')}</div>
       <h1>Wizard's Quarrel</h1>
       <p>Five questions, fifteen seconds each. Beat another fan's recorded run and climb the rankings.</p>
-    </section>
+    </section>`}
     <section class="panel stack">
       <div class="seg" role="group" aria-label="Sign in or create an account">
         <button type="button" class="${creating ? '' : 'active'}" data-mode="signin" aria-pressed="${!creating}">Sign in</button>
@@ -179,7 +260,15 @@ function renderSignIn(mode = 'signin') {
       </form>
       <div id="authError" class="error hidden"></div>
     </section>
+    ${saving
+      ? '<button id="backToGame" class="btn secondary" type="button">Back to the game</button>'
+      : `<section class="stack">
+      <button id="guestBtn" class="btn secondary" type="button">Play as a guest</button>
+      <p class="muted small center">Pick a house and play now. Guest duels are practice: no rating, no house points, and they stay on this device until you save them with an account.</p>
+    </section>`}
     <section class="stack" id="boards"></section>`;
+  if (saving) document.getElementById('backToGame').onclick = route;
+  else document.getElementById('guestBtn').onclick = () => renderProfile('guest');
 
   app.querySelectorAll('[data-mode]').forEach((b) => {
     b.onclick = () => { if (b.dataset.mode !== mode) renderSignIn(b.dataset.mode); };
@@ -211,18 +300,21 @@ function renderSignIn(mode = 'signin') {
 
 // ---------- pick a name and house ----------
 
-function renderProfile() {
+function renderProfile(mode = 'account') {
+  const guest = mode === 'guest';
   let chosen = null;
   app.innerHTML = `
     <section class="stack">
-      <span class="eyebrow">One last step</span>
-      <h1 class="page-title">Choose your name and house</h1>
-      <p class="muted">Your house is for keeps. Every duel you finish earns it points in the weekly cup.</p>
+      <span class="eyebrow">${guest ? 'Play as a guest' : 'One last step'}</span>
+      <h1 class="page-title">${guest ? 'Choose your house' : 'Choose your name and house'}</h1>
+      <p class="muted">${guest
+        ? 'Your house is for keeps, even if you make an account later. Guest duels earn it points once you save your progress.'
+        : 'Your house is for keeps. Every duel you finish earns it points in the weekly cup.'}</p>
     </section>
-    <div>
+    ${guest ? '' : `<div>
       <label for="displayName">Display name, 3 to 20 characters</label>
       <input id="displayName" maxlength="20" value="${esc(state.user?.name || '')}">
-    </div>
+    </div>`}
     <div class="houses">
       ${state.houses.map((h) => `
         <button type="button" class="house" data-id="${h.id}" aria-pressed="false"
@@ -233,7 +325,9 @@ function renderProfile() {
         </button>`).join('')}
     </div>
     <button id="saveProfile" class="btn" type="button" disabled>Pick a house to join</button>
+    ${guest ? '<button id="backBtn" class="btn secondary" type="button">Back</button>' : ''}
     <div id="profileError" class="error hidden"></div>`;
+  if (guest) document.getElementById('backBtn').onclick = () => renderSignIn();
 
   const save = document.getElementById('saveProfile');
   app.querySelectorAll('.house').forEach((b) => {
@@ -245,11 +339,21 @@ function renderProfile() {
       b.classList.add('selected');
       b.setAttribute('aria-pressed', 'true');
       chosen = Number(b.dataset.id);
-      save.textContent = `Join ${houseById(chosen)?.name || 'the duel'}`;
+      save.textContent = `${guest ? 'Play for' : 'Join'} ${houseById(chosen)?.name || 'the duel'}`;
       save.disabled = false;
     };
   });
   save.onclick = async () => {
+    if (guest) {
+      save.disabled = true;
+      try {
+        setGuestToken(await rpc('guest_start', { p_house: chosen }));
+        return route();
+      } catch (e) {
+        save.disabled = false;
+        return showError('profileError', e);
+      }
+    }
     const name = document.getElementById('displayName').value.trim();
     if (name.length < 3) return showError('profileError', new Error('Pick a name with at least 3 characters.'));
     save.disabled = true;
@@ -276,7 +380,7 @@ function renderLobby() {
         </div>
       </div>
       <div class="stats">
-        <div class="stat"><b>${fmt(p.rating)}</b><span>Rating</span></div>
+        <div class="stat"><b>${p.is_guest ? '–' : fmt(p.rating)}</b><span>Rating</span></div>
         <div class="stat"><b>${fmt(p.games)}</b><span>Duels</span></div>
         <div class="stat"><b>${fmt(p.wins)}</b><span>Wins</span></div>
       </div>
@@ -286,15 +390,21 @@ function renderLobby() {
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${WANDS_PATH}"></path></svg>
       <span><b>Start a duel</b><span>${QUESTIONS_PER_DUEL} questions · ${QUESTION_SECONDS} seconds each</span></span>
     </button>
+    ${p.is_guest ? `<section class="panel stack">
+      <h2>You're playing as a guest</h2>
+      <p class="muted small">Your duels are practice against other players' recorded runs. Create an account to get a rating, earn points for ${esc(houseById(p.house_id)?.name || 'your house')} and keep everything you've played.</p>
+      <button id="saveBtn" class="btn secondary" type="button">Save my progress</button>
+    </section>` : ''}
     <div id="lobbyError" class="error hidden"></div>
     <section class="stack" id="boards"></section>`;
   document.getElementById('duelBtn').onclick = startDuel;
+  if (p.is_guest) document.getElementById('saveBtn').onclick = () => renderSignIn('create');
   renderBoards(document.getElementById('boards'));
 }
 
 async function renderBoards(el) {
   const tabs = [['players', 'Players'], ['cup', 'House cup']];
-  if (state.user) tabs.push(['mine', 'My duels']);
+  if (state.user || isGuest()) tabs.push(['mine', 'My duels']);
   if (!tabs.some(([k]) => k === state.tab)) state.tab = 'players';
 
   el.innerHTML = `
@@ -394,9 +504,9 @@ async function cupBoard() {
 }
 
 async function myDuelsBoard() {
-  const rows = await rpc('my_duels');
+  const rows = await rpc('my_duels', withGuest());
   if (!rows.length) return '<p class="muted">No duels yet. Start one above.</p>';
-  const label = { win: 'Won', loss: 'Lost', draw: 'Draw', waiting: 'Waiting for a challenger', expired: 'Expired', 'in progress': 'In progress' };
+  const label = { win: 'Won', loss: 'Lost', draw: 'Draw', waiting: 'Waiting for a challenger', expired: 'Expired', 'in progress': 'In progress', practice: 'Practice run' };
   return `<div class="list">${rows.map((r) => {
     const change = r.rating_change;
     const changeStyle = change > 0 ? 'color:var(--good)' : (change < 0 ? 'color:var(--bad)' : 'color:var(--muted)');
@@ -404,7 +514,7 @@ async function myDuelsBoard() {
     return `
       <div class="list-row">
         <span class="who"><b>${esc(r.opponent_name || status)}</b>
-          <small>${r.opponent_name ? esc(status) : 'No opponent yet'}</small></span>
+          <small>${r.opponent_name ? esc(status) : (r.status === 'practice' ? 'No opponent' : 'No opponent yet')}</small></span>
         <span class="muted">${r.my_score}${r.opponent_score != null ? ` – ${r.opponent_score}` : ''}</span>
         <span class="num" style="width:44px;${changeStyle}">${change != null ? `${change > 0 ? '+' : (change < 0 ? '−' : '')}${Math.abs(change)}` : '–'}</span>
       </div>`;
@@ -417,7 +527,7 @@ async function startDuel() {
   const btn = document.getElementById('duelBtn');
   if (btn) btn.disabled = true;
   try {
-    const d = await rpcOne('start_duel');
+    const d = await rpcOne('start_duel', withGuest());
     state.duel = {
       run: d.run_id,
       opponent: d.waiting ? null : { name: d.opponent_name, house: d.opponent_house, rating: d.opponent_rating },
@@ -446,9 +556,12 @@ function renderDuelIntro(resumed) {
       ${o
         ? `<div class="row">${badge(o.house, 44)}<div><b>${esc(o.name)}</b><br>
             <span class="muted small">${esc(houseById(o.house)?.name || '')} · rating ${fmt(o.rating)}</span></div></div>
-           <p class="muted">You're facing their recorded run. You'll see their answers and times as you go.</p>`
-        : `<p>No one is waiting right now, so you'll set the run.</p>
-           <p class="muted">The next player to take you on plays your answers. Your result appears under My duels.</p>`}
+           <p class="muted">You're facing their recorded run. You'll see their answers and times as you go.${state.player?.is_guest ? ' As a guest this is practice, so no ratings change.' : ''}</p>`
+        : (state.player?.is_guest
+          ? `<p>No recorded runs to face right now, so this one is a practice run.</p>
+           <p class="muted">Save your progress with an account and your runs can be challenged by other players.</p>`
+          : `<p>No one is waiting right now, so you'll set the run.</p>
+           <p class="muted">The next player to take you on plays your answers. Your result appears under My duels.</p>`)}
       <p class="muted small">${QUESTIONS_PER_DUEL} questions, ${QUESTION_SECONDS} seconds each. Faster correct answers score more.</p>
       ${resumed ? `<p class="muted small">You're on question ${state.duel.q + 1} of ${QUESTIONS_PER_DUEL}. The clock kept running while you were away.</p>` : ''}
     </section>
@@ -477,7 +590,7 @@ async function askQuestion() {
   clearTimer();
   let q;
   try {
-    q = await rpcOne('next_question', { p_run: state.duel.run });
+    q = await rpcOne('next_question', withGuest({ p_run: state.duel.run }));
   } catch (e) {
     return showError(null, e);
   }
@@ -522,7 +635,7 @@ async function askQuestion() {
     clearTimer();
     app.querySelectorAll('.option').forEach((b) => { b.disabled = true; });
     try {
-      const res = await rpcOne('submit_answer', { p_run: state.duel.run, p_choice: choice });
+      const res = await rpcOne('submit_answer', withGuest({ p_run: state.duel.run, p_choice: choice }));
       renderReveal(q, choice, res);
     } catch (e) {
       showError(null, e);
@@ -580,12 +693,18 @@ async function renderResult(res) {
   const o = state.duel.opponent;
   let headline;
   if (res.result === 'waiting') headline = 'Your run is saved';
+  else if (res.result === 'practice') headline = 'Practice run done';
   else if (res.result === 'win') headline = 'You won the duel';
   else if (res.result === 'draw') headline = "It's a draw";
   else headline = 'You lost this one';
 
   const change = res.rating_change;
   const myHouse = state.player ? houseById(state.player.house_id)?.name : null;
+  const guest = !!state.player?.is_guest;
+  let footnote;
+  if (guest) footnote = `Guest duels don't change ratings or earn house points. Save your progress to start earning points for ${esc(myHouse || 'your house')}.`;
+  else if (res.result === 'waiting') footnote = 'The next player to duel you plays these same five questions against your answers. Check My duels for the result.';
+  else footnote = 'House points have gone to both houses.';
   window.scrollTo(0, 0);
   app.innerHTML = `
     <section class="result-hero">
@@ -598,14 +717,13 @@ async function renderResult(res) {
       </div>
       <div class="chips">
         ${change != null ? `<span class="pill ${change >= 0 ? 'good' : 'bad'}">Rating ${change > 0 ? '+' : (change < 0 ? '−' : '')}${Math.abs(change)}</span>` : ''}
-        ${res.result !== 'waiting' && myHouse ? `<span class="pill">Points for ${esc(myHouse)}</span>` : ''}
+        ${!guest && res.result !== 'waiting' && myHouse ? `<span class="pill">Points for ${esc(myHouse)}</span>` : ''}
       </div>
-      <p class="muted small">${res.result === 'waiting'
-        ? 'The next player to duel you plays these same five questions against your answers. Check My duels for the result.'
-        : 'House points have gone to both houses.'}</p>
+      <p class="muted small">${footnote}</p>
     </section>
     <div class="stack">
       <button id="againBtn" class="btn" type="button">Duel again</button>
+      ${guest ? '<button id="saveBtn" class="btn secondary" type="button">Save my progress</button>' : ''}
       <button id="backBtn" class="btn secondary" type="button">Back home</button>
     </div>
     <section class="panel" id="flagPanel"></section>`;
@@ -613,6 +731,7 @@ async function renderResult(res) {
   state.duel = null;
   renderFlagPanel(document.getElementById('flagPanel'), runId);
   document.getElementById('backBtn').onclick = route;
+  if (guest) document.getElementById('saveBtn').onclick = () => renderSignIn('create');
   document.getElementById('againBtn').onclick = async () => {
     await route();
     startDuel();
@@ -632,7 +751,7 @@ async function renderFlagPanel(el, runId) {
   el.innerHTML = '<h2>Something off with a question?</h2><p class="muted small">Loading this duel’s questions…</p>';
   let rows;
   try {
-    rows = await rpc('run_review', { p_run: runId });
+    rows = await rpc('run_review', withGuest({ p_run: runId }));
   } catch (e) {
     el.innerHTML = `<div class="error">${esc(errText(e))}</div>`;
     return;
@@ -684,12 +803,12 @@ async function renderFlagPanel(el, runId) {
       send.onclick = async () => {
         send.disabled = true;
         try {
-          await rpc('flag_question', {
+          await rpc('flag_question', withGuest({
             p_run: runId,
             p_q_index: qIndex,
             p_reason: reason,
             p_note: box.querySelector('.flag-note').value.trim() || null,
-          });
+          }));
           box.classList.add('hidden');
           box.innerHTML = '';
           slot.innerHTML = '<span class="muted small">Thanks, flagged</span>';
