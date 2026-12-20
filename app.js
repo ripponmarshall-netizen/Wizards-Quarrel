@@ -446,13 +446,88 @@ async function renderResult(res) {
         : '<p class="muted">House points have gone to both houses.</p>'}
       <button id="againBtn" class="btn" type="button">Duel again</button>
       <button id="backBtn" class="btn secondary" type="button">Back to the lobby</button>
-    </section>`;
+    </section>
+    <section class="panel" id="flagPanel"></section>`;
+  const runId = state.duel.run;
   state.duel = null;
+  renderFlagPanel(document.getElementById('flagPanel'), runId);
   document.getElementById('backBtn').onclick = route;
   document.getElementById('againBtn').onclick = async () => {
     await route();
     startDuel();
   };
+}
+
+// ---------- flag a question for review ----------
+
+const FLAG_REASONS = [
+  ['wrong_answer', 'Wrong answer'],
+  ['unclear', 'Unclear'],
+  ['typo', 'Typo'],
+  ['other', 'Other'],
+];
+
+async function renderFlagPanel(el, runId) {
+  el.innerHTML = '<h3>Something off with a question?</h3><p class="muted">Loading this duel’s questions…</p>';
+  let rows;
+  try {
+    rows = await rpc('run_review', { p_run: runId });
+  } catch (e) {
+    el.innerHTML = `<div class="error">${esc(errText(e))}</div>`;
+    return;
+  }
+  el.innerHTML = `
+    <h3>Something off with a question?</h3>
+    <p class="muted"><small>Flag it and it goes to review. A question flagged by three players is taken out of new duels until it's checked.</small></p>
+    ${rows.map((r) => `
+      <div class="flag-row" data-q="${r.q_index}">
+        <p class="flag-q">${r.q_index + 1}. ${esc(r.prompt)}<br>
+          <small class="muted">Answer: ${esc(r.options[r.correct_idx])}</small></p>
+        <div class="flag-action">${r.flagged_by_me
+          ? '<span class="muted"><small>You flagged this</small></span>'
+          : '<button type="button" class="link flag-open">Flag</button>'}</div>
+      </div>`).join('')}`;
+
+  el.querySelectorAll('.flag-open').forEach((btn) => {
+    btn.onclick = () => {
+      const row = btn.closest('.flag-row');
+      const qIndex = Number(row.dataset.q);
+      const box = row.querySelector('.flag-action');
+      let reason = null;
+      box.innerHTML = `
+        <div class="chips">${FLAG_REASONS.map(([k, label]) =>
+          `<button type="button" class="chip" data-r="${k}">${label}</button>`).join('')}</div>
+        <input class="flag-note" maxlength="300" placeholder="What's wrong? (optional)">
+        <button type="button" class="btn secondary flag-send" disabled>Send flag</button>
+        <div class="error hidden flag-err"></div>`;
+      const send = box.querySelector('.flag-send');
+      box.querySelectorAll('.chip').forEach((c) => {
+        c.onclick = () => {
+          box.querySelectorAll('.chip').forEach((x) => x.classList.remove('selected'));
+          c.classList.add('selected');
+          reason = c.dataset.r;
+          send.disabled = false;
+        };
+      });
+      send.onclick = async () => {
+        send.disabled = true;
+        try {
+          await rpc('flag_question', {
+            p_run: runId,
+            p_q_index: qIndex,
+            p_reason: reason,
+            p_note: box.querySelector('.flag-note').value.trim() || null,
+          });
+          box.innerHTML = '<span class="muted"><small>Thanks, flagged for review</small></span>';
+        } catch (e) {
+          send.disabled = false;
+          const err = box.querySelector('.flag-err');
+          err.textContent = friendly(errText(e));
+          err.classList.remove('hidden');
+        }
+      };
+    };
+  });
 }
 
 boot();

@@ -30,6 +30,7 @@ begin
   if not found then
     -- Find a ghost: finished, someone else's, unchallenged, under 14 days old,
     -- a set you have never played, not an owner you've duelled 3 times today,
+    -- no question that has since been hidden for review,
     -- and with at most one question you've already answered (fewest first)
     select r.* into v_ghost
     from private.runs r
@@ -51,6 +52,8 @@ begin
            where d.settled_at > now() - interval '1 day'
              and ((d.challenger_id = v_uid and d.ghost_id = r.user_id)
                or (d.ghost_id = v_uid and d.challenger_id = r.user_id))) < 3
+      and not exists (select 1 from private.questions iq
+                      where iq.id = any (s.question_ids) and not iq.active)
       and sn.seen <= 1
     order by sn.seen, (abs(p.rating - v_rating) > 300), r.finished_at
     limit 1

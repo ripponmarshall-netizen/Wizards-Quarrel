@@ -197,3 +197,10 @@ td.num, th.num { text-align: right; }
   color: var(--muted);
   text-align: center;
 }
+
+.flag-row { border-top: 1px solid #3a3363; padding: 10px 0; }
+.flag-q { margin: 0 0 6px; font-size: 0.95rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.chip { padding: 8px 12px; border-radius: 99px; background: var(--panel-2); color: var(--text); font-size: 0.85rem; border: 2px solid transparent; }
+.chip.selected { border-color: var(--gold); }
+.flag-send { margin-top: 8px; padding: 10px; font-size: 0.95rem; }

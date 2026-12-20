@@ -35,3 +35,23 @@ values (
 ```
 
 After any change to tables or functions, refresh the Data API schema cache in the Neon console.
+
+## Reviewing flagged questions
+
+Players can flag any question at the end of a duel (wrong answer, unclear, typo or other, plus an optional note). One flag per player per question. Three open flags from different players take a question out of new duels automatically.
+
+In the Neon console, open the SQL Editor on the `production` branch and run:
+
+```sql
+-- 1. See what's been flagged
+select * from private.flag_review;
+
+-- 2a. Fix the question (example: correct the answer to option index 2)
+update private.questions set correct_idx = 2 where id = 123;
+
+-- 2b. Then close its flags and put it back into duels
+select private.resolve_flags(123, 'fixed the answer');
+
+-- 3. Or close the flags and keep the question out of duels for good
+select private.resolve_flags(123, 'removed', false);
+```
