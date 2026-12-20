@@ -443,6 +443,17 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--brass); outline
   text-align: center;
 }
 
+/* Live matchmaking: a brass spark circles the wands while searching */
+.seek { position: relative; width: 128px; height: 128px; margin: 0 auto 8px; display: grid; place-items: center; }
+.seek .orbit { position: absolute; inset: 0; animation: seek-spin 1.4s linear infinite; }
+.seek .glow { animation: seek-flicker 1.1s ease-in-out infinite; }
+.seek.found .orbit { animation: none; opacity: 0.35; transition: opacity 0.3s; }
+.seek.found .seek-core { animation: seek-pop 0.35s ease-out; }
+@keyframes seek-spin { to { transform: rotate(360deg); } }
+@keyframes seek-flicker { 0%, 100% { opacity: 1; } 45% { opacity: 0.55; } 60% { opacity: 0.85; } }
+@keyframes seek-pop { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
 @media (prefers-reduced-motion: reduce) {
   .ring .fill { transition: none; }
+  .seek .orbit, .seek .glow, .seek.found .seek-core { animation: none; }
 }
