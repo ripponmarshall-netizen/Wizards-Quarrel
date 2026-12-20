@@ -23,6 +23,7 @@ The database URL in `app.js` is meant to be public. It contains no password. Nev
 - `sql/06-live.sql`: live head-to-head duels (already applied to the Neon database).
 - `sql/07-anonymous-opponents.sql`: opponents shown by house, never by name (already applied).
 - `sql/08-rounds.sql`: nightly live rounds (already applied to the Neon database).
+- `sql/09-hall-of-fame.sql`: Hall of Fame, titles, name privacy and name checks (already applied).
 
 ## Guest play
 
@@ -92,3 +93,12 @@ Every night at 8 PM Jamaica time, everyone who joins plays the same 10 questions
 - The server keeps the clock and holds back each answer until answering closes.
 - Tonight's round is created by the first visitor of the day, so no scheduler is needed.
 - To change the time, run this in the Neon SQL Editor (24-hour clock): `update private.round_config set local_hour = 21;`
+
+## Hall of Fame
+
+The rankings tab is now the Hall of Fame: signed-in players with at least one finished duel, by rating. The top 10 show first, with the top 3 on a podium, and the top 100 are a tap away.
+
+- Titles by place: Headmaster (1st), Deputy Head (2nd and 3rd), Prefect (to 10th), Duellist (to 25th), Spellwright (to 50th), Apprentice (to 100th), then Wand-Bearer.
+- Players can change their name and choose whether it shows. A hidden name appears as "Anonymous" with the house, and the database never sends it.
+- Names are 3 to 20 characters, letters, numbers, spaces and . , ' - _ & only, and are checked against `private.name_blocklist`. Add a word in the Neon SQL Editor: `insert into private.name_blocklist values ('word', false);` (use `true` to block it only as a whole word).
+- Duels still show opponents by house only.
