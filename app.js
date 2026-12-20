@@ -594,7 +594,13 @@ async function startDuel() {
     }
   } catch {
     if (search !== state.searchId) return;
-    // Live matchmaking unavailable: carry on with a recorded duel
+    // A call failed. The server may still have paired us (say the reply was lost),
+    // so ask once more before falling back to a recorded duel.
+    try {
+      const d = await rpcOne('live_leave', withGuest());
+      if (d?.status === 'matched') match = d;
+    } catch { /* live matchmaking unavailable: carry on with a recorded duel */ }
+    if (search !== state.searchId) return;
   }
   if (match) {
     const house = houseById(match.opponent_house)?.name || 'another house';
@@ -746,6 +752,8 @@ async function askQuestion() {
   } catch (e) {
     return showError(null, e);
   }
+  // A live duel past its 3-minute limit serves no question: go to the result
+  if (!q && state.duel.live) return renderLiveWaiting({ run_score: state.duel.myTotal });
   state.duel.current = q;
   let answered = false;
   window.scrollTo(0, 0);
