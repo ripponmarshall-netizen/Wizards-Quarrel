@@ -1017,6 +1017,8 @@ async function askQuestion() {
 function renderReveal(q, choice, res) {
   state.duel.myTotal = res.run_score;
   if (!state.duel.live) state.duel.ghostTotal += res.ghost_points || 0;
+  // Your last answer: keep this reveal up until you tap "See the result"
+  if (state.duel.live && res.finished) stopLivePoll();
   state.duel.marks[q.q_index] = res.was_correct ? 'good' : 'bad';
   const o = state.duel.opponent;
   const tagText = { book: 'Book', film: 'Film', both: 'Book and film', fantastic_beasts: 'Fantastic Beasts' }[res.source] || res.source;
