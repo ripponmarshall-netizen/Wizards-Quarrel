@@ -7,6 +7,8 @@ const DB_URL = 'https://ep-withered-glade-bn23pp1h.c-10.us-east-2.aws.neon.tech/
 const QUESTION_SECONDS = 15;
 const QUESTIONS_PER_DUEL = 5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 56;
+const LIVE_SEARCH_SECONDS = 12;   // how long to look for a live opponent before a recorded duel
+const LIVE_POLL_MS = 1500;
 
 const db = createClient(DB_URL, { auth: { allowAnonymous: true } });
 const GUEST_KEY = 'wq_guest_token';
@@ -22,6 +24,9 @@ const state = {
   tab: 'players',
   duel: null,
   timer: null,
+  introTimer: null,
+  livePoll: null,
+  searchId: 0,
 };
 
 // Look of each house, by house id. Names come from the houses table. Each house has
@@ -122,8 +127,17 @@ function ordinal(n) {
 
 function clearTimer() {
   if (state.timer) clearInterval(state.timer);
+  if (state.introTimer) clearTimeout(state.introTimer);
   state.timer = null;
+  state.introTimer = null;
 }
+
+function stopLivePoll() {
+  if (state.livePoll) clearInterval(state.livePoll);
+  state.livePoll = null;
+}
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 function showError(where, e) {
   const box = document.getElementById(where);
@@ -157,6 +171,8 @@ async function boot() {
 
 async function route() {
   clearTimer();
+  stopLivePoll();
+  state.searchId += 1;   // stops any live search still running
   window.scrollTo(0, 0);
   signOutBtn.classList.toggle('hidden', !state.user);
   if (!state.user && !state.guestToken) return renderSignIn();
@@ -392,7 +408,7 @@ function renderLobby() {
     </button>
     ${p.is_guest ? `<section class="panel stack">
       <h2>You're playing as a guest</h2>
-      <p class="muted small">Your duels are practice against other players' recorded runs. Create an account to get a rating, earn points for ${esc(houseById(p.house_id)?.name || 'your house')} and keep everything you've played.</p>
+      <p class="muted small">Your duels, live or recorded, are practice. Create an account to get a rating, earn points for ${esc(houseById(p.house_id)?.name || 'your house')} and keep everything you've played.</p>
       <button id="saveBtn" class="btn secondary" type="button">Save my progress</button>
     </section>` : ''}
     <div id="lobbyError" class="error hidden"></div>
@@ -523,9 +539,94 @@ async function myDuelsBoard() {
 
 // ---------- the duel ----------
 
+// ---------- live matchmaking ----------
+// Look for another player starting a duel right now. If nobody turns up within
+// LIVE_SEARCH_SECONDS, fall back to a recorded duel. Any live hiccup falls back too.
+
 async function startDuel() {
-  const btn = document.getElementById('duelBtn');
-  if (btn) btn.disabled = true;
+  const search = ++state.searchId;
+  const started = Date.now();
+  clearTimer();
+  window.scrollTo(0, 0);
+  app.innerHTML = `
+    <section class="result-hero">
+      <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="var(--brass)" stroke-width="1.4"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${WANDS_PATH}"></path></svg>
+      <h1>Looking for a live opponent</h1>
+      <p class="muted">If another player starts a duel now, you'll face each other on the same questions at the same time.</p>
+      <p class="muted small" id="searchLeft"></p>
+    </section>
+    <button id="skipBtn" class="btn secondary" type="button">Play a recorded duel now</button>`;
+  const left = document.getElementById('searchLeft');
+  let skip = false;
+  document.getElementById('skipBtn').onclick = () => { skip = true; };
+
+  try {
+    while (search === state.searchId) {
+      const d = await rpcOne('live_find', withGuest());
+      if (search !== state.searchId) return;
+      if (d?.status === 'matched') return beginLive(d);
+      if (d?.status === 'resume') return ghostDuel();
+      const secs = LIVE_SEARCH_SECONDS - (Date.now() - started) / 1000;
+      if (skip || secs <= 0) break;
+      left.textContent = `Switching to a recorded duel in ${Math.ceil(secs)} seconds`;
+      await sleep(LIVE_POLL_MS);
+    }
+    if (search !== state.searchId) return;
+    // Leaving can still hand back a match made a moment ago
+    const d = await rpcOne('live_leave', withGuest());
+    if (search !== state.searchId) return;
+    if (d?.status === 'matched') return beginLive(d);
+  } catch {
+    if (search !== state.searchId) return;
+    // Live matchmaking unavailable: carry on with a recorded duel
+  }
+  return ghostDuel();
+}
+
+function beginLive(d) {
+  state.searchId += 1;
+  state.duel = {
+    run: d.run_id,
+    live: true,
+    rated: !!d.rated,
+    opponent: { name: d.opponent_name, house: d.opponent_house, rating: d.opponent_rating },
+    oppAnswered: 0,
+    q: d.next_q,
+    myTotal: 0,
+    ghostTotal: 0,
+    marks: Array.from({ length: QUESTIONS_PER_DUEL }, (_, i) => (i < d.next_q ? 'done' : '')),
+  };
+  startLivePoll();
+  renderDuelIntro(d.next_q > 0);
+}
+
+// Keep the opponent's score and progress fresh while a live duel runs
+function startLivePoll() {
+  stopLivePoll();
+  const run = state.duel.run;
+  const poll = async () => {
+    try {
+      const s = await rpcOne('live_status', withGuest({ p_run: run }));
+      if (!state.duel || state.duel.run !== run || !s) return;
+      state.duel.ghostTotal = s.opponent_score ?? state.duel.ghostTotal;
+      state.duel.oppAnswered = s.opponent_answered ?? state.duel.oppAnswered;
+      const score = document.getElementById('oppScore');
+      const prog = document.getElementById('oppProgress');
+      if (score) score.textContent = fmt(state.duel.ghostTotal);
+      if (prog) prog.textContent = oppProgressText();
+    } catch { /* try again on the next tick */ }
+  };
+  poll();
+  state.livePoll = setInterval(poll, 2000);
+}
+
+const oppProgressText = () => (state.duel.oppAnswered >= QUESTIONS_PER_DUEL
+  ? 'finished'
+  : `on ${Math.min(state.duel.oppAnswered + 1, QUESTIONS_PER_DUEL)} of ${QUESTIONS_PER_DUEL}`);
+
+async function ghostDuel() {
+  state.searchId += 1;
   try {
     const d = await rpcOne('start_duel', withGuest());
     state.duel = {
@@ -538,7 +639,7 @@ async function startDuel() {
     };
     renderDuelIntro(d.next_q > 0);
   } catch (e) {
-    if (btn) btn.disabled = false;
+    await route();
     showError('lobbyError', e);
   }
 }
@@ -550,10 +651,17 @@ function renderDuelIntro(resumed) {
     <section class="result-hero">
       <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="var(--brass)" stroke-width="1.4"
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${WANDS_PATH}"></path></svg>
-      <h1>${resumed ? 'Back to your duel' : 'Duel ready'}</h1>
+      <h1>${resumed ? 'Back to your duel' : (state.duel.live ? 'Live duel found' : 'Duel ready')}</h1>
     </section>
     <section class="panel stack">
-      ${o
+      ${state.duel.live
+        ? `<div class="row">${badge(o.house, 44)}<div><b>${esc(o.name)}</b><br>
+            <span class="muted small">${esc(houseById(o.house)?.name || '')}${state.duel.rated ? ` · rating ${fmt(o.rating)}` : ''}</span></div></div>
+           <p class="muted">You both get the same five questions now, and you'll see their score as you go.</p>
+           <p class="muted small">${state.duel.rated
+             ? 'This one is rated, and house points count.'
+             : 'A guest is playing, so this one is practice: no ratings or house points.'}</p>`
+        : o
         ? `<div class="row">${badge(o.house, 44)}<div><b>${esc(o.name)}</b><br>
             <span class="muted small">${esc(houseById(o.house)?.name || '')} · rating ${fmt(o.rating)}</span></div></div>
            <p class="muted">You're facing their recorded run. You'll see their answers and times as you go.${state.player?.is_guest ? ' As a guest this is practice, so no ratings change.' : ''}</p>`
@@ -566,7 +674,19 @@ function renderDuelIntro(resumed) {
       ${resumed ? `<p class="muted small">You're on question ${state.duel.q + 1} of ${QUESTIONS_PER_DUEL}. The clock kept running while you were away.</p>` : ''}
     </section>
     <button id="beginBtn" class="btn" type="button">${resumed ? 'Carry on' : 'Begin'}</button>`;
-  document.getElementById('beginBtn').onclick = askQuestion;
+  const begin = document.getElementById('beginBtn');
+  begin.onclick = askQuestion;
+  if (state.duel.live && !resumed) {
+    // Both players start together: a short countdown, then the first question
+    let n = 3;
+    const tick = () => {
+      if (n <= 0) return askQuestion();
+      begin.textContent = `Starting in ${n}…`;
+      n -= 1;
+      state.introTimer = setTimeout(tick, 1000);
+    };
+    tick();
+  }
 }
 
 function progressDots(current) {
@@ -580,9 +700,11 @@ function versusStrip() {
   return `<div class="versus">
     <div class="side"><span>${me ? dot(me.house_id) : ''}You</span><b>${fmt(state.duel.myTotal)}</b></div>
     <span class="vs">vs</span>
-    ${o
-      ? `<div class="side right"><span>${esc(o.name)}'s run ${dot(o.house)}</span><b>${fmt(state.duel.ghostTotal)}</b></div>`
-      : '<div class="side right"><span>Setting the run</span><b>–</b></div>'}
+    ${o && state.duel.live
+      ? `<div class="side right"><span>${esc(o.name)} <span id="oppProgress">${oppProgressText()}</span> ${dot(o.house)}</span><b id="oppScore">${fmt(state.duel.ghostTotal)}</b></div>`
+      : (o
+        ? `<div class="side right"><span>${esc(o.name)}'s run ${dot(o.house)}</span><b>${fmt(state.duel.ghostTotal)}</b></div>`
+        : '<div class="side right"><span>Setting the run</span><b>–</b></div>')}
   </div>`;
 }
 
@@ -651,7 +773,7 @@ async function askQuestion() {
 
 function renderReveal(q, choice, res) {
   state.duel.myTotal = res.run_score;
-  state.duel.ghostTotal += res.ghost_points || 0;
+  if (!state.duel.live) state.duel.ghostTotal += res.ghost_points || 0;
   state.duel.marks[q.q_index] = res.was_correct ? 'good' : 'bad';
   const o = state.duel.opponent;
   const tagText = { book: 'Book', film: 'Film', both: 'Book and film', fantastic_beasts: 'Fantastic Beasts' }[res.source] || res.source;
@@ -663,7 +785,9 @@ function renderReveal(q, choice, res) {
   else verdict = '<p class="verdict bad">Not quite</p>';
 
   let ghostLine = '';
-  if (o) {
+  if (o && state.duel.live && res.ghost_choice == null) {
+    ghostLine = `<p class="muted small">${esc(o.name)} hasn't answered this one yet.</p>`;
+  } else if (o) {
     const ghostPick = res.ghost_choice == null ? 'ran out of time' : `picked "${esc(q.options[res.ghost_choice])}"`;
     const ghostTime = res.ghost_seconds != null && res.ghost_choice != null ? ` in ${res.ghost_seconds}s` : '';
     ghostLine = `<p class="muted small">${esc(o.name)} ${ghostPick}${ghostTime} for ${res.ghost_points || 0} points.</p>`;
@@ -686,10 +810,49 @@ function renderReveal(q, choice, res) {
     ${refs ? `<p class="muted small">${esc(refs)}</p>` : ''}
     ${ghostLine}
     <button id="nextBtn" class="btn" type="button">${res.finished ? 'See the result' : 'Next question'}</button>`;
-  document.getElementById('nextBtn').onclick = () => (res.finished ? renderResult(res) : askQuestion());
+  document.getElementById('nextBtn').onclick = () => {
+    if (!res.finished) return askQuestion();
+    return state.duel.live ? renderLiveWaiting(res) : renderResult(res);
+  };
+}
+
+// Live duel finished on your side: wait for the opponent (or the 3-minute limit)
+async function renderLiveWaiting(res) {
+  stopLivePoll();
+  const run = state.duel.run;
+  const o = state.duel.opponent;
+  window.scrollTo(0, 0);
+  app.innerHTML = `
+    <section class="result-hero">
+      <h1>Waiting for ${esc(o.name)}</h1>
+      <div class="final">
+        <div><b>${fmt(res.run_score)}</b><span>You</span></div>
+        <span class="vs muted">to</span><div><b class="muted" id="oppScore">${fmt(state.duel.ghostTotal)}</b><span>${esc(o.name)} <span id="oppProgress">${oppProgressText()}</span></span></div>
+      </div>
+      <p class="muted small">The result comes in as soon as they finish. Live duels close after three minutes.</p>
+    </section>`;
+  while (state.duel && state.duel.run === run) {
+    try {
+      const s = await rpcOne('live_status', withGuest({ p_run: run }));
+      if (!state.duel || state.duel.run !== run) return;
+      if (s) {
+        state.duel.ghostTotal = s.their_score ?? s.opponent_score ?? state.duel.ghostTotal;
+        state.duel.oppAnswered = s.opponent_answered ?? state.duel.oppAnswered;
+        if (s.settled) {
+          return renderResult({ ...res, run_score: s.my_score, result: s.result, rating_change: s.rating_change });
+        }
+        const score = document.getElementById('oppScore');
+        const prog = document.getElementById('oppProgress');
+        if (score) score.textContent = fmt(state.duel.ghostTotal);
+        if (prog) prog.textContent = oppProgressText();
+      }
+    } catch { /* keep waiting */ }
+    await sleep(2000);
+  }
 }
 
 async function renderResult(res) {
+  stopLivePoll();
   const o = state.duel.opponent;
   let headline;
   if (res.result === 'waiting') headline = 'Your run is saved';
@@ -703,6 +866,7 @@ async function renderResult(res) {
   const guest = !!state.player?.is_guest;
   let footnote;
   if (guest) footnote = `Guest duels don't change ratings or earn house points. Save your progress to start earning points for ${esc(myHouse || 'your house')}.`;
+  else if (state.duel?.live && !state.duel.rated) footnote = 'A guest was playing, so this live duel was practice: no ratings or house points changed.';
   else if (res.result === 'waiting') footnote = 'The next player to duel you plays these same five questions against your answers. Check My duels for the result.';
   else footnote = 'House points have gone to both houses.';
   window.scrollTo(0, 0);
@@ -717,7 +881,7 @@ async function renderResult(res) {
       </div>
       <div class="chips">
         ${change != null ? `<span class="pill ${change >= 0 ? 'good' : 'bad'}">Rating ${change > 0 ? '+' : (change < 0 ? '−' : '')}${Math.abs(change)}</span>` : ''}
-        ${!guest && res.result !== 'waiting' && myHouse ? `<span class="pill">Points for ${esc(myHouse)}</span>` : ''}
+        ${!guest && res.result !== 'waiting' && !(state.duel?.live && !state.duel.rated) && myHouse ? `<span class="pill">Points for ${esc(myHouse)}</span>` : ''}
       </div>
       <p class="muted small">${footnote}</p>
     </section>
