@@ -5,6 +5,8 @@ import { createClient } from './vendor/neon.js';
 
 const DB_URL = 'https://ep-withered-glade-bn23pp1h.c-10.us-east-2.aws.neon.tech/neondb';
 const QUESTION_SECONDS = 15;
+const QUESTIONS_PER_DUEL = 5;
+const RING_CIRCUMFERENCE = 2 * Math.PI * 56;
 
 const db = createClient(DB_URL, { auth: { allowAnonymous: true } });
 
@@ -19,6 +21,21 @@ const state = {
   duel: null,
   timer: null,
 };
+
+// Look of each house, by house id. The names and database colours come from the
+// houses table; these brighter colours read better on the dark background.
+const HOUSE_LOOK = {
+  1: { colour: '#e0574c', blurb: 'Bold, quick and first to answer.',
+    path: 'M12 3c2 4 6 6 6 11a6 6 0 0 1-12 0c0-3 2-5 3-7 1 2 2 3 3 3 0-3-1-5 0-7z' },
+  2: { colour: '#5b9bea', blurb: 'Patient, steady and hard to rattle.',
+    path: 'M3 13c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 18c3 0 3-3 6-3s3 3 6 3 3-3 6-3' },
+  3: { colour: '#6dbb66', blurb: 'Loyal, careful and never rushed.',
+    path: 'M3 20l6-11 4 6 2-3 6 8z' },
+  4: { colour: '#e3be45', blurb: 'Curious, sharp and full of ideas.',
+    path: 'M4 18c6 0 12-4 16-13-5 2-9 4-11 7M6 15c3-1 5-2 7-4M8 18c2-2 3-4 4-6' },
+};
+const STAR_PATH = 'M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z';
+const WANDS_PATH = 'M4 20L16 8M20 20L8 8M16 8l1-4 3 3-4 1M8 8L7 4 4 7l4 1';
 
 // ---------- helpers ----------
 
@@ -46,12 +63,27 @@ async function rpcOne(name, args) {
   return Array.isArray(data) ? data[0] : data;
 }
 
-const houseById = (id) => state.houses.find((h) => h.id === id);
+const houseById = (id) => state.houses.find((h) => h.id === Number(id));
 
-function houseLabel(id) {
-  const h = houseById(id);
-  if (!h) return '';
-  return `<span class="swatch" style="background:${esc(h.colour)}"></span>${esc(h.name)}`;
+function houseColour(id, fallback) {
+  return HOUSE_LOOK[id]?.colour || fallback || houseById(id)?.colour || '#7d7699';
+}
+
+function sigil(id, size = 24, colour) {
+  const path = HOUSE_LOOK[id]?.path || STAR_PATH;
+  return `<svg class="sigil" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"
+    stroke="${esc(colour || houseColour(id))}" stroke-width="1.6" stroke-linecap="round"
+    stroke-linejoin="round" aria-hidden="true"><path d="${path}"></path></svg>`;
+}
+
+const dot = (id, fallback) => `<span class="dot" style="background:${esc(houseColour(id, fallback))}"></span>`;
+
+const fmt = (n) => Number(n ?? 0).toLocaleString('en-GB');
+
+function ordinal(n) {
+  const s = ['th', 'st', 'nd', 'rd'];
+  const v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
 function clearTimer() {
@@ -91,6 +123,7 @@ async function boot() {
 
 async function route() {
   clearTimer();
+  window.scrollTo(0, 0);
   signOutBtn.classList.toggle('hidden', !state.user);
   if (!state.user) return renderSignIn();
   try {
@@ -115,28 +148,35 @@ signOutBtn.addEventListener('click', async () => {
 function renderSignIn(mode = 'signin') {
   const creating = mode === 'create';
   app.innerHTML = `
-    <section class="panel">
-      <h2>${creating ? 'Create your account' : 'Sign in to duel'}</h2>
-      <p class="muted">Five questions from the books and films. Beat another fan's recorded run and climb the rankings.</p>
-      <form id="authForm">
-        ${creating ? `<label for="name">Your name</label>
-        <input id="name" autocomplete="nickname" required minlength="3" maxlength="20">` : ''}
-        <label for="email">Email</label>
-        <input id="email" type="email" autocomplete="email" required>
-        <label for="password">Password</label>
-        <input id="password" type="password" autocomplete="${creating ? 'new-password' : 'current-password'}" required minlength="8">
-        <button class="btn" type="submit">${creating ? 'Create account' : 'Sign in'}</button>
+    <section class="hero">
+      <div class="sigils">${[1, 2, 3, 4].map((id) => sigil(id, 28)).join('')}</div>
+      <h1>Wizard's Quarrel</h1>
+      <p>Five questions, fifteen seconds each. Beat another fan's recorded run and climb the rankings.</p>
+    </section>
+    <section class="panel stack">
+      <div class="seg" role="group" aria-label="Sign in or create an account">
+        <button type="button" class="${creating ? '' : 'active'}" data-mode="signin" aria-pressed="${!creating}">Sign in</button>
+        <button type="button" class="${creating ? 'active' : ''}" data-mode="create" aria-pressed="${creating}">Create account</button>
+      </div>
+      <form id="authForm" class="stack">
+        ${creating ? `<div><label for="name">Your name</label>
+        <input id="name" autocomplete="nickname" required minlength="3" maxlength="20"></div>` : ''}
+        <div><label for="email">Email</label>
+        <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required></div>
+        <div><label for="password">Password</label>
+        <input id="password" type="password" autocomplete="${creating ? 'new-password' : 'current-password'}" placeholder="At least 8 characters" required minlength="8"></div>
+        <button class="btn" type="submit">${creating ? 'Create account' : 'Sign in to duel'}</button>
       </form>
       <div id="authError" class="error hidden"></div>
-      <p class="center"><button id="switchMode" class="link" type="button">
-        ${creating ? 'I already have an account' : 'New here? Create an account'}</button></p>
     </section>
-    <section class="panel" id="boards"></section>`;
+    <section class="stack" id="boards"></section>`;
 
-  document.getElementById('switchMode').onclick = () => renderSignIn(creating ? 'signin' : 'create');
+  app.querySelectorAll('[data-mode]').forEach((b) => {
+    b.onclick = () => { if (b.dataset.mode !== mode) renderSignIn(b.dataset.mode); };
+  });
   document.getElementById('authForm').onsubmit = async (ev) => {
     ev.preventDefault();
-    const btn = ev.target.querySelector('button');
+    const btn = ev.target.querySelector('button[type="submit"]');
     btn.disabled = true;
     const email = document.getElementById('email').value.trim();
     const password = document.getElementById('password').value;
@@ -164,27 +204,38 @@ function renderSignIn(mode = 'signin') {
 function renderProfile() {
   let chosen = null;
   app.innerHTML = `
-    <section class="panel">
-      <h2>Choose your name and house</h2>
-      <p class="muted">Your house is for keeps, so choose carefully. Every duel you finish earns points for it.</p>
-      <label for="displayName">Display name (3 to 20 characters)</label>
+    <section class="stack">
+      <span class="eyebrow">One last step</span>
+      <h1 class="page-title">Choose your name and house</h1>
+      <p class="muted">Your house is for keeps. Every duel you finish earns it points in the weekly cup.</p>
+    </section>
+    <div>
+      <label for="displayName">Display name, 3 to 20 characters</label>
       <input id="displayName" maxlength="20" value="${esc(state.user?.name || '')}">
-      <div class="houses">
-        ${state.houses.map((h) => `
-          <button type="button" class="house" data-id="${h.id}">
-            <span class="swatch" style="background:${esc(h.colour)}"></span>${esc(h.name)}
-          </button>`).join('')}
-      </div>
-      <button id="saveProfile" class="btn" type="button" disabled>Join the duel</button>
-      <div id="profileError" class="error hidden"></div>
-    </section>`;
+    </div>
+    <div class="houses">
+      ${state.houses.map((h) => `
+        <button type="button" class="house" data-id="${h.id}" aria-pressed="false"
+          style="--house:${esc(houseColour(h.id, h.colour))}">
+          ${sigil(h.id, 34, houseColour(h.id, h.colour))}
+          <span class="name">${esc(h.name)}</span>
+          ${HOUSE_LOOK[h.id]?.blurb ? `<span class="blurb">${esc(HOUSE_LOOK[h.id].blurb)}</span>` : ''}
+        </button>`).join('')}
+    </div>
+    <button id="saveProfile" class="btn" type="button" disabled>Pick a house to join</button>
+    <div id="profileError" class="error hidden"></div>`;
 
   const save = document.getElementById('saveProfile');
   app.querySelectorAll('.house').forEach((b) => {
     b.onclick = () => {
-      app.querySelectorAll('.house').forEach((x) => x.classList.remove('selected'));
+      app.querySelectorAll('.house').forEach((x) => {
+        x.classList.remove('selected');
+        x.setAttribute('aria-pressed', 'false');
+      });
       b.classList.add('selected');
+      b.setAttribute('aria-pressed', 'true');
       chosen = Number(b.dataset.id);
+      save.textContent = `Join ${houseById(chosen)?.name || 'the duel'}`;
       save.disabled = false;
     };
   });
@@ -201,23 +252,32 @@ function renderProfile() {
   };
 }
 
-// ---------- lobby ----------
+// ---------- home ----------
 
 function renderLobby() {
   const p = state.player;
   app.innerHTML = `
     <section class="panel">
-      <h2>${esc(p.display_name)}</h2>
-      <div class="muted">${houseLabel(p.house_id)}</div>
-      <div class="stats">
-        <div class="stat"><b>${p.rating}</b><span>Rating</span></div>
-        <div class="stat"><b>${p.games}</b><span>Duels</span></div>
-        <div class="stat"><b>${p.wins}</b><span>Wins</span></div>
+      <div class="me">
+        <div class="crest" style="--house:${esc(houseColour(p.house_id))}">${sigil(p.house_id, 30)}</div>
+        <div>
+          <h1>${esc(p.display_name)}</h1>
+          <span class="muted small">${esc(houseById(p.house_id)?.name || '')}</span>
+        </div>
       </div>
-      <button id="duelBtn" class="btn" type="button">Start a duel</button>
-      <div id="lobbyError" class="error hidden"></div>
+      <div class="stats">
+        <div class="stat"><b>${fmt(p.rating)}</b><span>Rating</span></div>
+        <div class="stat"><b>${fmt(p.games)}</b><span>Duels</span></div>
+        <div class="stat"><b>${fmt(p.wins)}</b><span>Wins</span></div>
+      </div>
     </section>
-    <section class="panel" id="boards"></section>`;
+    <button id="duelBtn" class="duel-cta" type="button">
+      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${WANDS_PATH}"></path></svg>
+      <span><b>Start a duel</b><span>${QUESTIONS_PER_DUEL} questions · ${QUESTION_SECONDS} seconds each</span></span>
+    </button>
+    <div id="lobbyError" class="error hidden"></div>
+    <section class="stack" id="boards"></section>`;
   document.getElementById('duelBtn').onclick = startDuel;
   renderBoards(document.getElementById('boards'));
 }
@@ -228,25 +288,26 @@ async function renderBoards(el) {
   if (!tabs.some(([k]) => k === state.tab)) state.tab = 'players';
 
   el.innerHTML = `
-    <div class="tabs">${tabs.map(([k, label]) =>
-      `<button type="button" class="tab ${state.tab === k ? 'active' : ''}" data-tab="${k}">${label}</button>`).join('')}
+    <h3>Rankings</h3>
+    <div class="seg on-ink brass" role="tablist">${tabs.map(([k, label]) =>
+      `<button type="button" role="tab" aria-selected="${state.tab === k}" class="${state.tab === k ? 'active' : ''}" data-tab="${k}">${label}</button>`).join('')}
     </div>
-    <div id="boardBody"><p class="muted">Loading…</p></div>`;
-  el.querySelectorAll('.tab').forEach((b) => {
+    <div id="boardBody" class="stack"><p class="muted">Loading…</p></div>`;
+  el.querySelectorAll('[data-tab]').forEach((b) => {
     b.onclick = () => { state.tab = b.dataset.tab; renderBoards(el); };
   });
 
   const body = el.querySelector('#boardBody');
   try {
-    if (state.tab === 'players') body.innerHTML = await playersTable();
-    if (state.tab === 'cup') body.innerHTML = await cupTables();
-    if (state.tab === 'mine') body.innerHTML = await myDuelsTable();
+    if (state.tab === 'players') body.innerHTML = await playersBoard();
+    if (state.tab === 'cup') body.innerHTML = await cupBoard();
+    if (state.tab === 'mine') body.innerHTML = await myDuelsBoard();
   } catch (e) {
     body.innerHTML = `<div class="error">${esc(errText(e))}</div>`;
   }
 }
 
-async function playersTable() {
+async function playersBoard() {
   const { data, error } = await db.from('players')
     .select('display_name, house_id, rating, games, wins')
     .gte('games', 1)
@@ -254,50 +315,90 @@ async function playersTable() {
     .limit(50);
   if (error) throw error;
   if (!data.length) return '<p class="muted">No finished duels yet. Be the first on the board.</p>';
-  return `<table>
-    <tr><th>#</th><th>Player</th><th class="num">Rating</th><th class="num">W/D</th></tr>
-    ${data.map((r, i) => `<tr>
-      <td>${i + 1}</td>
-      <td>${esc(r.display_name)}<br><small class="muted">${houseLabel(r.house_id)}${r.games < 5 ? ' · provisional' : ''}</small></td>
-      <td class="num">${r.rating}</td>
-      <td class="num">${r.wins}/${r.games}</td>
-    </tr>`).join('')}
-  </table>
-  <p class="muted"><small>Ratings count as settled after five duels.</small></p>`;
+
+  const mine = state.player?.display_name;
+  const sub = (r) => `${r.wins} win${r.wins === 1 ? '' : 's'} from ${r.games}${r.games < 5 ? ' · provisional' : ''}`;
+  const row = (r, i) => `
+    <div class="list-row ${r.display_name === mine ? 'me-row' : ''}">
+      <span class="rank">${i + 1}</span>
+      ${dot(r.house_id)}
+      <span class="who"><b>${esc(r.display_name)}${r.display_name === mine ? ' (you)' : ''}</b><small>${esc(sub(r))}</small></span>
+      <span class="num">${fmt(r.rating)}</span>
+    </div>`;
+
+  let podium = '';
+  let rest = data;
+  if (data.length >= 3) {
+    const slot = (r, place, cls, colour) => `
+      <div class="${cls}">
+        <span class="place" style="color:${colour}">${ordinal(place)}</span>
+        <b>${esc(r.display_name)}</b>
+        <span class="rating">${dot(r.house_id)} ${fmt(r.rating)}</span>
+      </div>`;
+    podium = `<div class="podium">
+      ${slot(data[1], 2, '', '#c9ced8')}
+      ${slot(data[0], 1, 'first', 'var(--brass)')}
+      ${slot(data[2], 3, '', '#d9a27a')}
+    </div>`;
+    rest = data.slice(3);
+  }
+  const offset = data.length - rest.length;
+  return `${podium}
+    ${rest.length ? `<div class="list">${rest.map((r, i) => row(r, i + offset)).join('')}</div>` : ''}
+    <p class="muted small center">Ratings count as settled after five duels.</p>`;
 }
 
-async function cupTables() {
+async function cupBoard() {
   const week = await rpc('house_cup');
   const allTime = await rpc('house_cup', { p_since: '-infinity' });
-  const table = (rows, scoreLabel, scoreKey) => `<table>
-    <tr><th>House</th><th class="num">${scoreLabel}</th><th class="num">Points</th><th class="num">Players</th></tr>
-    ${rows.map((r) => `<tr>
-      <td><span class="swatch" style="background:${esc(r.colour)}"></span>${esc(r.name)}</td>
-      <td class="num">${r[scoreKey] ?? '–'}</td>
-      <td class="num">${r.points}</td>
-      <td class="num">${r.active_members}</td>
-    </tr>`).join('')}
-  </table>`;
+  const top = Math.max(...week.map((r) => Number(r.cup_score) || 0), 0);
+  const weekCards = week.map((r, i) => {
+    const score = Number(r.cup_score) || 0;
+    const width = top > 0 ? Math.max(4, Math.round((score / top) * 100)) : 0;
+    return `
+      <div class="house-card ${i === 0 && score > 0 ? 'leader' : ''}">
+        <div class="row">
+          <span class="muted" style="width:20px;font-weight:800">${i + 1}</span>
+          ${sigil(r.house_id, 26, houseColour(r.house_id, r.colour))}
+          <span class="name">${esc(r.name)}</span>
+          <span class="score"><b>${r.cup_score ?? '–'}</b><span>per player</span></span>
+        </div>
+        <div class="bar"><div style="width:${width}%;background:${esc(houseColour(r.house_id, r.colour))}"></div></div>
+        <span class="muted small">${fmt(r.points)} points from ${fmt(r.active_members)} player${Number(r.active_members) === 1 ? '' : 's'}</span>
+      </div>`;
+  }).join('');
   const allTimeSorted = [...allTime].sort((a, b) => Number(b.points) - Number(a.points));
-  return `<h3>This week (resets Monday, Jamaica time)</h3>
-    ${table(week, 'Per player', 'cup_score')}
-    <p class="muted"><small>The weekly cup ranks houses by points per active player, so a small house can win.</small></p>
-    <h3>All time</h3>
-    ${table(allTimeSorted, 'Per player', 'cup_score')}`;
+  return `
+    <div class="row"><h2>This week</h2><span class="spacer muted small">Resets Monday, Jamaica time</span></div>
+    ${weekCards}
+    <p class="muted small">Houses rank by points per active player, so a small house can still lift the cup.</p>
+    <h3 style="margin-top:8px">All time</h3>
+    <div class="list">${allTimeSorted.map((r, i) => `
+      <div class="list-row">
+        <span class="rank">${i + 1}</span>
+        ${dot(r.house_id, r.colour)}
+        <span class="who"><b>${esc(r.name)}</b><small>${fmt(r.active_members)} player${Number(r.active_members) === 1 ? '' : 's'}</small></span>
+        <span class="num">${fmt(r.points)}</span>
+      </div>`).join('')}
+    </div>`;
 }
 
-async function myDuelsTable() {
+async function myDuelsBoard() {
   const rows = await rpc('my_duels');
-  if (!rows.length) return '<p class="muted">No duels yet.</p>';
+  if (!rows.length) return '<p class="muted">No duels yet. Start one above.</p>';
   const label = { win: 'Won', loss: 'Lost', draw: 'Draw', waiting: 'Waiting for a challenger', expired: 'Expired', 'in progress': 'In progress' };
-  return `<table>
-    <tr><th>Opponent</th><th class="num">Score</th><th>Result</th></tr>
-    ${rows.map((r) => `<tr>
-      <td>${r.opponent_name ? esc(r.opponent_name) : '<span class="muted">–</span>'}</td>
-      <td class="num">${r.my_score}${r.opponent_score != null ? ` – ${r.opponent_score}` : ''}</td>
-      <td>${label[r.status] || esc(r.status)}${r.rating_change != null ? ` <small class="muted">(${r.rating_change > 0 ? '+' : ''}${r.rating_change})</small>` : ''}</td>
-    </tr>`).join('')}
-  </table>`;
+  return `<div class="list">${rows.map((r) => {
+    const change = r.rating_change;
+    const changeStyle = change > 0 ? 'color:var(--good)' : (change < 0 ? 'color:var(--bad)' : 'color:var(--muted)');
+    const status = label[r.status] || r.status;
+    return `
+      <div class="list-row">
+        <span class="who"><b>${esc(r.opponent_name || status)}</b>
+          <small>${r.opponent_name ? esc(status) : 'No opponent yet'}</small></span>
+        <span class="muted">${r.my_score}${r.opponent_score != null ? ` – ${r.opponent_score}` : ''}</span>
+        <span class="num" style="width:44px;${changeStyle}">${change != null ? `${change > 0 ? '+' : (change < 0 ? '−' : '')}${Math.abs(change)}` : '–'}</span>
+      </div>`;
+  }).join('')}</div>`;
 }
 
 // ---------- the duel ----------
@@ -313,6 +414,7 @@ async function startDuel() {
       q: d.next_q,
       myTotal: 0,
       ghostTotal: 0,
+      marks: Array.from({ length: QUESTIONS_PER_DUEL }, (_, i) => (i < d.next_q ? 'done' : '')),
     };
     renderDuelIntro(d.next_q > 0);
   } catch (e) {
@@ -323,17 +425,42 @@ async function startDuel() {
 
 function renderDuelIntro(resumed) {
   const o = state.duel.opponent;
+  window.scrollTo(0, 0);
   app.innerHTML = `
-    <section class="panel">
-      <h2>${resumed ? 'Back to your duel' : 'Duel ready'}</h2>
+    <section class="result-hero">
+      <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="var(--brass)" stroke-width="1.4"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${WANDS_PATH}"></path></svg>
+      <h1>${resumed ? 'Back to your duel' : 'Duel ready'}</h1>
+    </section>
+    <section class="panel stack">
       ${o
-        ? `<p>You're up against <b>${esc(o.name)}</b> (${houseLabel(o.house)}, rating ${o.rating}). You'll see their answers and times as you go.</p>`
-        : `<p>No one is waiting right now, so you'll set the run. The next player to take you on sees your answers, and your result appears under My duels.</p>`}
-      <p class="muted">Five questions, ${QUESTION_SECONDS} seconds each. Faster correct answers score more.</p>
-      ${resumed ? `<p class="muted">You're on question ${state.duel.q + 1} of 5. The clock kept running while you were away.</p>` : ''}
-      <button id="beginBtn" class="btn" type="button">${resumed ? 'Carry on' : 'Begin'}</button>
-    </section>`;
+        ? `<div class="row">${sigil(o.house, 30)}<div><b>${esc(o.name)}</b><br>
+            <span class="muted small">${esc(houseById(o.house)?.name || '')} · rating ${fmt(o.rating)}</span></div></div>
+           <p class="muted">You're facing their recorded run. You'll see their answers and times as you go.</p>`
+        : `<p>No one is waiting right now, so you'll set the run.</p>
+           <p class="muted">The next player to take you on plays your answers. Your result appears under My duels.</p>`}
+      <p class="muted small">${QUESTIONS_PER_DUEL} questions, ${QUESTION_SECONDS} seconds each. Faster correct answers score more.</p>
+      ${resumed ? `<p class="muted small">You're on question ${state.duel.q + 1} of ${QUESTIONS_PER_DUEL}. The clock kept running while you were away.</p>` : ''}
+    </section>
+    <button id="beginBtn" class="btn" type="button">${resumed ? 'Carry on' : 'Begin'}</button>`;
   document.getElementById('beginBtn').onclick = askQuestion;
+}
+
+function progressDots(current) {
+  return `<div class="progress-dots" aria-hidden="true">${state.duel.marks.map((m, i) =>
+    `<span class="${m || (i === current ? 'now' : '')}"></span>`).join('')}</div>`;
+}
+
+function versusStrip() {
+  const o = state.duel.opponent;
+  const me = state.player;
+  return `<div class="versus">
+    <div class="side"><span>${me ? dot(me.house_id) : ''}You</span><b>${fmt(state.duel.myTotal)}</b></div>
+    <span class="vs">vs</span>
+    ${o
+      ? `<div class="side right"><span>${esc(o.name)}'s run ${dot(o.house)}</span><b>${fmt(state.duel.ghostTotal)}</b></div>`
+      : '<div class="side right"><span>Setting the run</span><b>–</b></div>'}
+  </div>`;
 }
 
 async function askQuestion() {
@@ -346,25 +473,36 @@ async function askQuestion() {
   }
   state.duel.current = q;
   let answered = false;
+  window.scrollTo(0, 0);
 
   app.innerHTML = `
-    <section class="panel">
-      <div class="progress"><span>Question ${q.q_index + 1} of 5</span><span id="secs"></span></div>
-      <div class="timer" id="timerBar"><div></div></div>
-      <p class="prompt">${esc(q.prompt)}</p>
-      ${q.options.map((opt, i) => `<button type="button" class="option" data-i="${i}">${esc(opt)}</button>`).join('')}
-    </section>`;
+    <div class="row"><b>Question ${q.q_index + 1} of ${QUESTIONS_PER_DUEL}</b><span class="spacer">${progressDots(q.q_index)}</span></div>
+    ${versusStrip()}
+    <div class="ring" id="ring" role="timer">
+      <svg width="132" height="132" viewBox="0 0 132 132" aria-hidden="true">
+        <circle class="track" cx="66" cy="66" r="56" fill="none" stroke-width="8"></circle>
+        <circle class="fill" id="ringFill" cx="66" cy="66" r="56" fill="none" stroke-width="8" stroke-linecap="round"
+          stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(1)}" stroke-dashoffset="0" transform="rotate(-90 66 66)"></circle>
+      </svg>
+      <div class="count"><b id="secs"></b><span>seconds</span></div>
+    </div>
+    <p class="prompt">${esc(q.prompt)}</p>
+    <div class="options">
+      ${q.options.map((opt, i) => `<button type="button" class="option" data-i="${i}"><span class="letter">${'ABCD'[i] || i + 1}</span><span>${esc(opt)}</span></button>`).join('')}
+    </div>`;
 
-  const bar = document.querySelector('#timerBar');
-  const fill = bar.querySelector('div');
+  const ring = document.getElementById('ring');
+  const fill = document.getElementById('ringFill');
   const secs = document.getElementById('secs');
   const deadline = Date.now() + Number(q.seconds_left) * 1000;
 
   const tick = () => {
     const left = Math.max(0, (deadline - Date.now()) / 1000);
-    fill.style.width = `${(left / QUESTION_SECONDS) * 100}%`;
-    bar.classList.toggle('low', left < 5);
-    secs.textContent = `${Math.ceil(left)}s`;
+    const frac = Math.min(1, left / QUESTION_SECONDS);
+    fill.style.strokeDashoffset = `${RING_CIRCUMFERENCE * (1 - frac)}`;
+    ring.classList.toggle('low', left < 5);
+    secs.textContent = `${Math.ceil(left)}`;
+    ring.setAttribute('aria-label', `${Math.ceil(left)} seconds left`);
     if (left <= 0 && !answered) choose(null);
   };
 
@@ -391,6 +529,7 @@ async function askQuestion() {
 function renderReveal(q, choice, res) {
   state.duel.myTotal = res.run_score;
   state.duel.ghostTotal += res.ghost_points || 0;
+  state.duel.marks[q.q_index] = res.was_correct ? 'good' : 'bad';
   const o = state.duel.opponent;
   const tagText = { book: 'Book', film: 'Film', both: 'Book and film', fantastic_beasts: 'Fantastic Beasts' }[res.source] || res.source;
   const refs = [res.book_ref, res.film_ref].filter(Boolean).join(' · ');
@@ -404,25 +543,26 @@ function renderReveal(q, choice, res) {
   if (o) {
     const ghostPick = res.ghost_choice == null ? 'ran out of time' : `picked "${esc(q.options[res.ghost_choice])}"`;
     const ghostTime = res.ghost_seconds != null && res.ghost_choice != null ? ` in ${res.ghost_seconds}s` : '';
-    ghostLine = `<p class="muted">${esc(o.name)} ${ghostPick}${ghostTime} for ${res.ghost_points || 0} points.</p>`;
+    ghostLine = `<p class="muted small">${esc(o.name)} ${ghostPick}${ghostTime} for ${res.ghost_points || 0} points.</p>`;
   }
 
+  window.scrollTo(0, 0);
   app.innerHTML = `
-    <section class="panel">
-      <div class="progress"><span>Question ${q.q_index + 1} of 5</span><span class="tag">${esc(tagText)}</span></div>
-      <p class="prompt" style="margin-top:12px">${esc(q.prompt)}</p>
+    <div class="row"><b>Question ${q.q_index + 1} of ${QUESTIONS_PER_DUEL}</b><span class="spacer">${progressDots(-1)}</span></div>
+    ${versusStrip()}
+    ${tagText ? `<span class="tag">${esc(tagText)}</span>` : ''}
+    <p class="prompt">${esc(q.prompt)}</p>
+    <div class="options">
       ${q.options.map((opt, i) => {
         const cls = i === res.correct_idx ? 'correct' : (i === choice ? 'wrong' : '');
-        return `<button type="button" class="option ${cls}" disabled>${esc(opt)}</button>`;
+        return `<button type="button" class="option ${cls}" disabled><span class="letter">${'ABCD'[i] || i + 1}</span><span>${esc(opt)}</span></button>`;
       }).join('')}
-      <div style="margin-top:14px">${verdict}</div>
-      ${res.reveal_note ? `<div class="note">${esc(res.reveal_note)}</div>` : ''}
-      ${refs ? `<p class="muted"><small>${esc(refs)}</small></p>` : ''}
-      ${ghostLine}
-      <div class="score-line"><span>You</span><b>${state.duel.myTotal}</b></div>
-      ${o ? `<div class="score-line"><span>${esc(o.name)}</span><b>${state.duel.ghostTotal}</b></div>` : ''}
-      <button id="nextBtn" class="btn" type="button">${res.finished ? 'See the result' : 'Next question'}</button>
-    </section>`;
+    </div>
+    ${verdict}
+    ${res.reveal_note ? `<div class="note">${esc(res.reveal_note)}</div>` : ''}
+    ${refs ? `<p class="muted small">${esc(refs)}</p>` : ''}
+    ${ghostLine}
+    <button id="nextBtn" class="btn" type="button">${res.finished ? 'See the result' : 'Next question'}</button>`;
   document.getElementById('nextBtn').onclick = () => (res.finished ? renderResult(res) : askQuestion());
 }
 
@@ -430,23 +570,34 @@ async function renderResult(res) {
   const o = state.duel.opponent;
   let headline;
   if (res.result === 'waiting') headline = 'Your run is saved';
-  else if (res.result === 'win') headline = 'You won the duel!';
+  else if (res.result === 'win') headline = 'You won the duel';
   else if (res.result === 'draw') headline = "It's a draw";
   else headline = 'You lost this one';
 
   const change = res.rating_change;
+  const myHouse = state.player ? houseById(state.player.house_id)?.name : null;
+  window.scrollTo(0, 0);
   app.innerHTML = `
-    <section class="panel center">
-      <h2>${headline}</h2>
-      <div class="score-line"><span>You</span><b>${res.run_score}</b></div>
-      ${o ? `<div class="score-line"><span>${esc(o.name)}</span><b>${state.duel.ghostTotal}</b></div>` : ''}
-      ${change != null ? `<p class="verdict ${change >= 0 ? 'good' : 'bad'}">Rating ${change > 0 ? '+' : ''}${change}</p>` : ''}
-      ${res.result === 'waiting'
-        ? '<p class="muted">The next player to duel you will play these same five questions against your answers. Check My duels for the result.</p>'
-        : '<p class="muted">House points have gone to both houses.</p>'}
-      <button id="againBtn" class="btn" type="button">Duel again</button>
-      <button id="backBtn" class="btn secondary" type="button">Back to the lobby</button>
+    <section class="result-hero">
+      <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="var(--brass)" stroke-width="1.4"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${WANDS_PATH}M12 2v2M9.5 3l.8 1.6M14.5 3l-.8 1.6"></path></svg>
+      <h1>${headline}</h1>
+      <div class="final${o ? '' : ' solo'}">
+        <div><b>${fmt(res.run_score)}</b><span>You</span></div>
+        ${o ? `<span class="vs muted">to</span><div><b class="muted">${fmt(state.duel.ghostTotal)}</b><span>${esc(o.name)}</span></div>` : ''}
+      </div>
+      <div class="chips">
+        ${change != null ? `<span class="pill ${change >= 0 ? 'good' : 'bad'}">Rating ${change > 0 ? '+' : (change < 0 ? '−' : '')}${Math.abs(change)}</span>` : ''}
+        ${res.result !== 'waiting' && myHouse ? `<span class="pill">Points for ${esc(myHouse)}</span>` : ''}
+      </div>
+      <p class="muted small">${res.result === 'waiting'
+        ? 'The next player to duel you plays these same five questions against your answers. Check My duels for the result.'
+        : 'House points have gone to both houses.'}</p>
     </section>
+    <div class="stack">
+      <button id="againBtn" class="btn" type="button">Duel again</button>
+      <button id="backBtn" class="btn secondary" type="button">Back home</button>
+    </div>
     <section class="panel" id="flagPanel"></section>`;
   const runId = state.duel.run;
   state.duel = null;
@@ -468,7 +619,7 @@ const FLAG_REASONS = [
 ];
 
 async function renderFlagPanel(el, runId) {
-  el.innerHTML = '<h3>Something off with a question?</h3><p class="muted">Loading this duel’s questions…</p>';
+  el.innerHTML = '<h2>Something off with a question?</h2><p class="muted small">Loading this duel’s questions…</p>';
   let rows;
   try {
     rows = await rpc('run_review', { p_run: runId });
@@ -477,34 +628,45 @@ async function renderFlagPanel(el, runId) {
     return;
   }
   el.innerHTML = `
-    <h3>Something off with a question?</h3>
-    <p class="muted"><small>Flag it and it goes to review. A question flagged by three players is taken out of new duels until it's checked.</small></p>
+    <h2>Something off with a question?</h2>
+    <p class="muted small" style="margin:4px 0 10px">Flag it for review. A question flagged by three players leaves new duels until it's checked.</p>
     ${rows.map((r) => `
       <div class="flag-row" data-q="${r.q_index}">
-        <p class="flag-q">${r.q_index + 1}. ${esc(r.prompt)}<br>
-          <small class="muted">Answer: ${esc(r.options[r.correct_idx])}</small></p>
-        <div class="flag-action">${r.flagged_by_me
-          ? '<span class="muted"><small>You flagged this</small></span>'
-          : '<button type="button" class="link flag-open">Flag</button>'}</div>
+        <div class="flag-head">
+          <span class="flag-num">${r.q_index + 1}</span>
+          <span class="flag-text"><b>${esc(r.prompt)}</b><small>Answer: ${esc(r.options[r.correct_idx])}</small></span>
+          <span class="flag-slot">${r.flagged_by_me
+            ? '<span class="muted small">Flagged</span>'
+            : '<button type="button" class="flag-open">Flag</button>'}</span>
+        </div>
+        <div class="flag-action hidden"></div>
       </div>`).join('')}`;
 
   el.querySelectorAll('.flag-open').forEach((btn) => {
     btn.onclick = () => {
       const row = btn.closest('.flag-row');
       const qIndex = Number(row.dataset.q);
+      const slot = row.querySelector('.flag-slot');
       const box = row.querySelector('.flag-action');
       let reason = null;
+      slot.innerHTML = '';
+      box.classList.remove('hidden');
       box.innerHTML = `
-        <div class="chips">${FLAG_REASONS.map(([k, label]) =>
-          `<button type="button" class="chip" data-r="${k}">${label}</button>`).join('')}</div>
-        <input class="flag-note" maxlength="300" placeholder="What's wrong? (optional)">
-        <button type="button" class="btn secondary flag-send" disabled>Send flag</button>
+        <div class="chips" style="justify-content:flex-start">${FLAG_REASONS.map(([k, label]) =>
+          `<button type="button" class="chip" data-r="${k}" aria-pressed="false">${label}</button>`).join('')}</div>
+        <div><label for="flagNote${qIndex}">What's wrong? (optional)</label>
+        <input id="flagNote${qIndex}" class="flag-note" maxlength="300"></div>
+        <button type="button" class="btn flag-send" disabled>Send flag</button>
         <div class="error hidden flag-err"></div>`;
       const send = box.querySelector('.flag-send');
       box.querySelectorAll('.chip').forEach((c) => {
         c.onclick = () => {
-          box.querySelectorAll('.chip').forEach((x) => x.classList.remove('selected'));
+          box.querySelectorAll('.chip').forEach((x) => {
+            x.classList.remove('selected');
+            x.setAttribute('aria-pressed', 'false');
+          });
           c.classList.add('selected');
+          c.setAttribute('aria-pressed', 'true');
           reason = c.dataset.r;
           send.disabled = false;
         };
@@ -518,7 +680,9 @@ async function renderFlagPanel(el, runId) {
             p_reason: reason,
             p_note: box.querySelector('.flag-note').value.trim() || null,
           });
-          box.innerHTML = '<span class="muted"><small>Thanks, flagged for review</small></span>';
+          box.classList.add('hidden');
+          box.innerHTML = '';
+          slot.innerHTML = '<span class="muted small">Thanks, flagged</span>';
         } catch (e) {
           send.disabled = false;
           const err = box.querySelector('.flag-err');
