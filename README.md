@@ -1,1 +1,37 @@
-# Wizards-Quarrel
+# Wizard's Quarrel
+
+An unofficial, fan-made wizarding trivia duel. Five questions, 15 seconds each. You play against another fan's recorded run (a "ghost"), the server times and scores every answer, and an Elo rating ranks you. Players also pick one of four houses, which compete in a weekly house cup.
+
+Wizard's Quarrel is not affiliated with, endorsed by or connected to Warner Bros., J.K. Rowling or their licensees. All questions are written by fans.
+
+## How it's built
+
+- **Front end:** `index.html`, `style.css` and `app.js`, served by GitHub Pages. No build step.
+- **Sign-in:** Neon Auth (email and password).
+- **Data:** Neon Postgres through the Neon Data API. All game logic runs in Postgres functions (`sql/02-functions.sql`), so the browser never sees the answer key.
+- **`vendor/neon.js`:** the official `@neon/neon-js` SDK bundled into one file, so no CDN or npm is needed.
+
+The database URL in `app.js` is meant to be public. It contains no password. Never commit a `postgresql://` connection string to this repo.
+
+## Database
+
+- `sql/01-schema.sql`: tables, grants and row-level security.
+- `sql/02-functions.sql`: `start_duel`, `next_question`, `submit_answer`, `my_duels`, `house_cup`, `my_player`, plus the internal `settle_duel`.
+
+Questions live only in the database (`private.questions`), never in this repo, because the repo is public. Add questions in the Neon SQL Editor:
+
+```sql
+insert into private.questions
+  (prompt, options, correct_idx, source, book_ref, film_ref, reveal_note, difficulty)
+values (
+  'Your question?',
+  array['Option A', 'Option B', 'Option C', 'Option D'],
+  1,            -- index of the correct option, 0 to 3
+  'both',       -- 'book', 'film' or 'both'
+  'Book 1', 'Film 1',
+  null,         -- note shown after answering when the book and film differ
+  2             -- difficulty 1 (easy) to 3 (hard)
+);
+```
+
+After any change to tables or functions, refresh the Data API schema cache in the Neon console.
