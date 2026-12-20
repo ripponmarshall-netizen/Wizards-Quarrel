@@ -22,6 +22,7 @@ The database URL in `app.js` is meant to be public. It contains no password. Nev
 - `sql/05-guest.sql`: guest play (already applied to the Neon database).
 - `sql/06-live.sql`: live head-to-head duels (already applied to the Neon database).
 - `sql/07-anonymous-opponents.sql`: opponents shown by house, never by name (already applied).
+- `sql/08-rounds.sql`: nightly live rounds (already applied to the Neon database).
 
 ## Guest play
 
@@ -82,3 +83,12 @@ Pressing "Start a duel" first looks for another player starting a duel at the sa
 - Signed-in players are paired with each other before guests. Two players who have duelled three times in the last day aren't paired again.
 - A live duel closes three minutes after it starts. Questions not answered by then score nothing.
 - Neon Realtime was considered and left out for now: it's in beta, needs a server to hold its secret, doesn't work on tables with row-level security, and turning it on permanently changes a project-wide database setting.
+
+## Nightly live rounds
+
+Every night at 8 PM Jamaica time, everyone who joins plays the same 10 questions at the same moment, with a live leaderboard. Joining opens 10 minutes before and stays open until the third question. Each question has 15 seconds to answer, then 5 seconds showing the answer, so a round takes just over three minutes.
+
+- Rounds have their own leaderboard and don't change ratings or house points, so extra accounts can't farm the cup. Guests can play.
+- The server keeps the clock and holds back each answer until answering closes.
+- Tonight's round is created by the first visitor of the day, so no scheduler is needed.
+- To change the time, run this in the Neon SQL Editor (24-hour clock): `update private.round_config set local_hour = 21;`

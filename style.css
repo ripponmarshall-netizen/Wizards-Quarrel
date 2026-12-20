@@ -367,6 +367,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--brass); outline
 .option.correct .letter { background: var(--good); color: var(--ink); }
 .option.wrong { border: 2px solid var(--bad); background: var(--bad-bg); }
 .option.wrong .letter { background: var(--bad); color: var(--ink); }
+.option.selected { border: 2px solid var(--brass); }  /* a locked-in answer in a live round */
 
 .verdict { font-size: 1.3rem; font-weight: 800; }
 .verdict.good { color: var(--good); }
