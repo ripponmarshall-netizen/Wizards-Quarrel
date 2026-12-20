@@ -22,17 +22,18 @@ const state = {
   timer: null,
 };
 
-// Look of each house, by house id. The names and database colours come from the
-// houses table; these brighter colours read better on the dark background.
+// Look of each house, by house id. Names come from the houses table. Each house has
+// two colours: a main colour and a second colour, picked to read well on the dark
+// background. The database keeps only the main colour.
 const HOUSE_LOOK = {
-  1: { colour: '#e0574c', blurb: 'Bold, quick and first to answer.',
+  1: { colour: '#d23a3f', second: '#e8b84a', blurb: 'Brave, bold and first to answer.',
     path: 'M12 3c2 4 6 6 6 11a6 6 0 0 1-12 0c0-3 2-5 3-7 1 2 2 3 3 3 0-3-1-5 0-7z' },
-  2: { colour: '#5b9bea', blurb: 'Patient, steady and hard to rattle.',
-    path: 'M3 13c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 18c3 0 3-3 6-3s3 3 6 3 3-3 6-3' },
-  3: { colour: '#6dbb66', blurb: 'Loyal, careful and never rushed.',
-    path: 'M3 20l6-11 4 6 2-3 6 8z' },
-  4: { colour: '#e3be45', blurb: 'Curious, sharp and full of ideas.',
-    path: 'M4 18c6 0 12-4 16-13-5 2-9 4-11 7M6 15c3-1 5-2 7-4M8 18c2-2 3-4 4-6' },
+  2: { colour: '#2f62c4', second: '#c98f52', blurb: 'Sharp, curious and well read.',
+    path: 'M20 4c-6 1-11 5-13 12l-1 4 4-1c7-2 11-7 12-13zM6 18l7-7' },
+  3: { colour: '#2f9a63', second: '#c9ced6', blurb: 'Cunning, ambitious and quick to adapt.',
+    path: 'M12 22V9M12 9l7-3-7-3M9 22h6M7 14h10' },
+  4: { colour: '#f0c63a', second: '#141414', blurb: 'Loyal, patient and hard to rattle.',
+    path: 'M12 21c0-6 0-10 6-15-8 0-12 4-12 9 0 3 2 5 6 6zM12 21c-1-4-3-7-6-9' },
 };
 const STAR_PATH = 'M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z';
 const WANDS_PATH = 'M4 20L16 8M20 20L8 8M16 8l1-4 3 3-4 1M8 8L7 4 4 7l4 1';
@@ -76,7 +77,16 @@ function sigil(id, size = 24, colour) {
     stroke-linejoin="round" aria-hidden="true"><path d="${path}"></path></svg>`;
 }
 
-const dot = (id, fallback) => `<span class="dot" style="background:${esc(houseColour(id, fallback))}"></span>`;
+const houseSecond = (id) => HOUSE_LOOK[id]?.second || houseColour(id);
+
+// A small round mark split into the house's two colours.
+const dot = (id, fallback) => `<span class="dot" style="--c1:${esc(houseColour(id, fallback))};--c2:${esc(houseSecond(id))}"></span>`;
+
+// The house sigil on a disc: main colour behind, second colour for the sigil.
+function badge(id, size = 40) {
+  return `<span class="badge" style="width:${size}px;height:${size}px;--c1:${esc(houseColour(id))};--c2:${esc(houseSecond(id))}">
+    ${sigil(id, Math.round(size * 0.6), houseSecond(id))}</span>`;
+}
 
 const fmt = (n) => Number(n ?? 0).toLocaleString('en-GB');
 
@@ -149,7 +159,7 @@ function renderSignIn(mode = 'signin') {
   const creating = mode === 'create';
   app.innerHTML = `
     <section class="hero">
-      <div class="sigils">${[1, 2, 3, 4].map((id) => sigil(id, 28)).join('')}</div>
+      <div class="sigils">${[1, 2, 3, 4].map((id) => badge(id, 40)).join('')}</div>
       <h1>Wizard's Quarrel</h1>
       <p>Five questions, fifteen seconds each. Beat another fan's recorded run and climb the rankings.</p>
     </section>
@@ -216,8 +226,8 @@ function renderProfile() {
     <div class="houses">
       ${state.houses.map((h) => `
         <button type="button" class="house" data-id="${h.id}" aria-pressed="false"
-          style="--house:${esc(houseColour(h.id, h.colour))}">
-          ${sigil(h.id, 34, houseColour(h.id, h.colour))}
+          style="--house:${esc(houseColour(h.id, h.colour))};--house-2:${esc(houseSecond(h.id))}">
+          ${badge(h.id, 48)}
           <span class="name">${esc(h.name)}</span>
           ${HOUSE_LOOK[h.id]?.blurb ? `<span class="blurb">${esc(HOUSE_LOOK[h.id].blurb)}</span>` : ''}
         </button>`).join('')}
@@ -259,7 +269,7 @@ function renderLobby() {
   app.innerHTML = `
     <section class="panel">
       <div class="me">
-        <div class="crest" style="--house:${esc(houseColour(p.house_id))}">${sigil(p.house_id, 30)}</div>
+        ${badge(p.house_id, 52)}
         <div>
           <h1>${esc(p.display_name)}</h1>
           <span class="muted small">${esc(houseById(p.house_id)?.name || '')}</span>
@@ -359,11 +369,11 @@ async function cupBoard() {
       <div class="house-card ${i === 0 && score > 0 ? 'leader' : ''}">
         <div class="row">
           <span class="muted" style="width:20px;font-weight:800">${i + 1}</span>
-          ${sigil(r.house_id, 26, houseColour(r.house_id, r.colour))}
+          ${badge(r.house_id, 36)}
           <span class="name">${esc(r.name)}</span>
           <span class="score"><b>${r.cup_score ?? '–'}</b><span>per player</span></span>
         </div>
-        <div class="bar"><div style="width:${width}%;background:${esc(houseColour(r.house_id, r.colour))}"></div></div>
+        <div class="bar"><div style="width:${width}%;--c1:${esc(houseColour(r.house_id, r.colour))};--c2:${esc(houseSecond(r.house_id))}"></div></div>
         <span class="muted small">${fmt(r.points)} points from ${fmt(r.active_members)} player${Number(r.active_members) === 1 ? '' : 's'}</span>
       </div>`;
   }).join('');
@@ -434,7 +444,7 @@ function renderDuelIntro(resumed) {
     </section>
     <section class="panel stack">
       ${o
-        ? `<div class="row">${sigil(o.house, 30)}<div><b>${esc(o.name)}</b><br>
+        ? `<div class="row">${badge(o.house, 44)}<div><b>${esc(o.name)}</b><br>
             <span class="muted small">${esc(houseById(o.house)?.name || '')} · rating ${fmt(o.rating)}</span></div></div>
            <p class="muted">You're facing their recorded run. You'll see their answers and times as you go.</p>`
         : `<p>No one is waiting right now, so you'll set the run.</p>
