@@ -7,8 +7,8 @@ const DB_URL = 'https://ep-withered-glade-bn23pp1h.c-10.us-east-2.aws.neon.tech/
 const QUESTION_SECONDS = 15;
 const QUESTIONS_PER_DUEL = 5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 56;
-const LIVE_SEARCH_SECONDS = 12;   // how long to look for a live opponent before a recorded duel
-const LIVE_POLL_MS = 1500;
+const LIVE_SEARCH_SECONDS = 3;    // how long to look for a live opponent before a recorded duel
+const LIVE_POLL_MS = 1000;
 
 const db = createClient(DB_URL, { auth: { allowAnonymous: true } });
 const GUEST_KEY = 'wq_guest_token';
@@ -550,37 +550,60 @@ async function startDuel() {
   window.scrollTo(0, 0);
   app.innerHTML = `
     <section class="result-hero">
-      <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="var(--brass)" stroke-width="1.4"
-        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${WANDS_PATH}"></path></svg>
-      <h1>Looking for a live opponent</h1>
-      <p class="muted">If another player starts a duel now, you'll face each other on the same questions at the same time.</p>
-      <p class="muted small" id="searchLeft"></p>
-    </section>
-    <button id="skipBtn" class="btn secondary" type="button">Play a recorded duel now</button>`;
-  const left = document.getElementById('searchLeft');
-  let skip = false;
-  document.getElementById('skipBtn').onclick = () => { skip = true; };
+      <div class="seek" id="seek" aria-hidden="true">
+        <svg class="orbit" width="128" height="128" viewBox="0 0 128 128" fill="none">
+          <circle cx="64" cy="64" r="56" stroke="var(--brass)" stroke-width="1.5" stroke-dasharray="4 10" opacity="0.7"></circle>
+          <circle cx="64" cy="8" r="4" fill="var(--brass)"></circle>
+        </svg>
+        <span class="seek-core" id="seekCore">
+          <svg class="glow" width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="var(--brass)" stroke-width="1.4"
+            stroke-linecap="round" stroke-linejoin="round"><path d="${WANDS_PATH}"></path></svg>
+        </span>
+      </div>
+      <h1 id="seekTitle">Seeking a challenger…</h1>
+      <p class="muted" id="seekText">Looking for someone starting a duel right now.</p>
+    </section>`;
 
+  // Show how the search ended for a moment, then move on
+  const reveal = async (title, text, house) => {
+    const seek = document.getElementById('seek');
+    if (!seek) return;
+    seek.classList.add('found');
+    if (house) document.getElementById('seekCore').innerHTML = badge(house, 64);
+    document.getElementById('seekTitle').textContent = title;
+    document.getElementById('seekText').textContent = text;
+    await sleep(900);
+  };
+
+  let match = null;
   try {
     while (search === state.searchId) {
       const d = await rpcOne('live_find', withGuest());
       if (search !== state.searchId) return;
-      if (d?.status === 'matched') return beginLive(d);
+      if (d?.status === 'matched') { match = d; break; }
       if (d?.status === 'resume') return ghostDuel();
-      const secs = LIVE_SEARCH_SECONDS - (Date.now() - started) / 1000;
-      if (skip || secs <= 0) break;
-      left.textContent = `Switching to a recorded duel in ${Math.ceil(secs)} seconds`;
+      if (Date.now() - started >= LIVE_SEARCH_SECONDS * 1000) break;
       await sleep(LIVE_POLL_MS);
     }
     if (search !== state.searchId) return;
     // Leaving can still hand back a match made a moment ago
-    const d = await rpcOne('live_leave', withGuest());
-    if (search !== state.searchId) return;
-    if (d?.status === 'matched') return beginLive(d);
+    if (!match) {
+      const d = await rpcOne('live_leave', withGuest());
+      if (search !== state.searchId) return;
+      if (d?.status === 'matched') match = d;
+    }
   } catch {
     if (search !== state.searchId) return;
     // Live matchmaking unavailable: carry on with a recorded duel
   }
+  if (match) {
+    const house = houseById(match.opponent_house)?.name || 'another house';
+    await reveal('Opponent found', `A challenger from ${house}.`, match.opponent_house);
+    if (search !== state.searchId) return;
+    return beginLive(match);
+  }
+  await reveal('Summoning a ghost', 'No one free right now, so you\u2019ll face a recorded run.');
+  if (search !== state.searchId) return;
   return ghostDuel();
 }
 
@@ -590,7 +613,7 @@ function beginLive(d) {
     run: d.run_id,
     live: true,
     rated: !!d.rated,
-    opponent: { name: d.opponent_name, house: d.opponent_house, rating: d.opponent_rating },
+    opponent: opponentOf(d),
     oppAnswered: 0,
     q: d.next_q,
     myTotal: 0,
@@ -625,13 +648,20 @@ const oppProgressText = () => (state.duel.oppAnswered >= QUESTIONS_PER_DUEL
   ? 'finished'
   : `on ${Math.min(state.duel.oppAnswered + 1, QUESTIONS_PER_DUEL)} of ${QUESTIONS_PER_DUEL}`);
 
+// Opponents are shown by house only, never by player name (the server doesn't send it)
+function opponentOf(d) {
+  const house = houseById(d.opponent_house)?.name || 'Another house';
+  return { house: d.opponent_house, rating: d.opponent_rating, short: house, label: `the ${house} player` };
+}
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
 async function ghostDuel() {
   state.searchId += 1;
   try {
     const d = await rpcOne('start_duel', withGuest());
     state.duel = {
       run: d.run_id,
-      opponent: d.waiting ? null : { name: d.opponent_name, house: d.opponent_house, rating: d.opponent_rating },
+      opponent: d.waiting ? null : opponentOf(d),
       q: d.next_q,
       myTotal: 0,
       ghostTotal: 0,
@@ -655,15 +685,15 @@ function renderDuelIntro(resumed) {
     </section>
     <section class="panel stack">
       ${state.duel.live
-        ? `<div class="row">${badge(o.house, 44)}<div><b>${esc(o.name)}</b><br>
-            <span class="muted small">${esc(houseById(o.house)?.name || '')}${state.duel.rated ? ` · rating ${fmt(o.rating)}` : ''}</span></div></div>
+        ? `<div class="row">${badge(o.house, 44)}<div><b>${esc(o.short)}</b><br>
+            <span class="muted small">Your opponent's house${state.duel.rated ? ` · rating ${fmt(o.rating)}` : ''}</span></div></div>
            <p class="muted">You both get the same five questions now, and you'll see their score as you go.</p>
            <p class="muted small">${state.duel.rated
              ? 'This one is rated, and house points count.'
              : 'A guest is playing, so this one is practice: no ratings or house points.'}</p>`
         : o
-        ? `<div class="row">${badge(o.house, 44)}<div><b>${esc(o.name)}</b><br>
-            <span class="muted small">${esc(houseById(o.house)?.name || '')} · rating ${fmt(o.rating)}</span></div></div>
+        ? `<div class="row">${badge(o.house, 44)}<div><b>${esc(o.short)}</b><br>
+            <span class="muted small">Your opponent's house · rating ${fmt(o.rating)}</span></div></div>
            <p class="muted">You're facing their recorded run. You'll see their answers and times as you go.${state.player?.is_guest ? ' As a guest this is practice, so no ratings change.' : ''}</p>`
         : (state.player?.is_guest
           ? `<p>No recorded runs to face right now, so this one is a practice run.</p>
@@ -701,9 +731,9 @@ function versusStrip() {
     <div class="side"><span>${me ? dot(me.house_id) : ''}You</span><b>${fmt(state.duel.myTotal)}</b></div>
     <span class="vs">vs</span>
     ${o && state.duel.live
-      ? `<div class="side right"><span>${esc(o.name)} <span id="oppProgress">${oppProgressText()}</span> ${dot(o.house)}</span><b id="oppScore">${fmt(state.duel.ghostTotal)}</b></div>`
+      ? `<div class="side right"><span>${esc(o.short)} <span id="oppProgress">${oppProgressText()}</span> ${dot(o.house)}</span><b id="oppScore">${fmt(state.duel.ghostTotal)}</b></div>`
       : (o
-        ? `<div class="side right"><span>${esc(o.name)}'s run ${dot(o.house)}</span><b>${fmt(state.duel.ghostTotal)}</b></div>`
+        ? `<div class="side right"><span>${esc(o.short)}'s run ${dot(o.house)}</span><b>${fmt(state.duel.ghostTotal)}</b></div>`
         : '<div class="side right"><span>Setting the run</span><b>–</b></div>')}
   </div>`;
 }
@@ -786,11 +816,11 @@ function renderReveal(q, choice, res) {
 
   let ghostLine = '';
   if (o && state.duel.live && res.ghost_choice == null) {
-    ghostLine = `<p class="muted small">${esc(o.name)} hasn't answered this one yet.</p>`;
+    ghostLine = `<p class="muted small">${esc(cap(o.label))} hasn't answered this one yet.</p>`;
   } else if (o) {
     const ghostPick = res.ghost_choice == null ? 'ran out of time' : `picked "${esc(q.options[res.ghost_choice])}"`;
     const ghostTime = res.ghost_seconds != null && res.ghost_choice != null ? ` in ${res.ghost_seconds}s` : '';
-    ghostLine = `<p class="muted small">${esc(o.name)} ${ghostPick}${ghostTime} for ${res.ghost_points || 0} points.</p>`;
+    ghostLine = `<p class="muted small">${esc(cap(o.label))} ${ghostPick}${ghostTime} for ${res.ghost_points || 0} points.</p>`;
   }
 
   window.scrollTo(0, 0);
@@ -824,10 +854,10 @@ async function renderLiveWaiting(res) {
   window.scrollTo(0, 0);
   app.innerHTML = `
     <section class="result-hero">
-      <h1>Waiting for ${esc(o.name)}</h1>
+      <h1>Waiting for ${esc(o.label)}</h1>
       <div class="final">
         <div><b>${fmt(res.run_score)}</b><span>You</span></div>
-        <span class="vs muted">to</span><div><b class="muted" id="oppScore">${fmt(state.duel.ghostTotal)}</b><span>${esc(o.name)} <span id="oppProgress">${oppProgressText()}</span></span></div>
+        <span class="vs muted">to</span><div><b class="muted" id="oppScore">${fmt(state.duel.ghostTotal)}</b><span>${esc(o.short)} <span id="oppProgress">${oppProgressText()}</span></span></div>
       </div>
       <p class="muted small">The result comes in as soon as they finish. Live duels close after three minutes.</p>
     </section>`;
@@ -877,7 +907,7 @@ async function renderResult(res) {
       <h1>${headline}</h1>
       <div class="final${o ? '' : ' solo'}">
         <div><b>${fmt(res.run_score)}</b><span>You</span></div>
-        ${o ? `<span class="vs muted">to</span><div><b class="muted">${fmt(state.duel.ghostTotal)}</b><span>${esc(o.name)}</span></div>` : ''}
+        ${o ? `<span class="vs muted">to</span><div><b class="muted">${fmt(state.duel.ghostTotal)}</b><span>${esc(o.short)}</span></div>` : ''}
       </div>
       <div class="chips">
         ${change != null ? `<span class="pill ${change >= 0 ? 'good' : 'bad'}">Rating ${change > 0 ? '+' : (change < 0 ? '−' : '')}${Math.abs(change)}</span>` : ''}

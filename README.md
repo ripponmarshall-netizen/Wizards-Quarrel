@@ -21,6 +21,7 @@ The database URL in `app.js` is meant to be public. It contains no password. Nev
 - `sql/04-house-names.sql`: the four house names and colours.
 - `sql/05-guest.sql`: guest play (already applied to the Neon database).
 - `sql/06-live.sql`: live head-to-head duels (already applied to the Neon database).
+- `sql/07-anonymous-opponents.sql`: opponents shown by house, never by name (already applied).
 
 ## Guest play
 
@@ -73,8 +74,9 @@ select private.resolve_flags(123, 'removed', false);
 
 ## Live duels
 
-Pressing "Start a duel" first looks for another player starting a duel at the same time. If one turns up within 12 seconds, you both get the same five fresh questions at once and see each other's score as you go. If not, the game falls back to a recorded duel as before.
+Pressing "Start a duel" first looks for another player starting a duel at the same time. If one turns up within 3 seconds, you both get the same five fresh questions at once and see each other's score as you go. If not, the game falls back to a recorded duel as before.
 
+- You see your opponent's house, never their player name. The database doesn't send the name. The player rankings still show names.
 - No extra service: the site checks in through the Data API every second or two while searching and playing. Answers and scoring stay in the database functions.
 - Two signed-in players: rated, with house points. A guest on either side: practice, with no ratings or house points.
 - Signed-in players are paired with each other before guests. Two players who have duelled three times in the last day aren't paired again.
