@@ -1,14 +1,14 @@
 create schema if not exists private;
 
--- Houses (placeholder original names; pick your own)
+-- Houses (original names; each echoes a colour pair)
 create table public.houses (
   id smallint primary key,
   name text not null unique,
   colour text not null
 );
 insert into public.houses values
-  (1, 'Emberclaw', '#b3261e'), (2, 'Tidewater', '#1e5fb3'),
-  (3, 'Stoneroot', '#3f7d3a'), (4, 'Galewing', '#c9a227');
+  (1, 'Scarletfire', '#c8323a'), (2, 'Cobaltquill', '#2f5fb3'),
+  (3, 'Jadevane', '#2e8b57'), (4, 'Ambergrove', '#e8c23a');
 
 -- One row per signed-in player; house is fixed once chosen
 create table public.players (

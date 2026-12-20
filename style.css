@@ -167,7 +167,24 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--brass); outline
 
 /* ---------- house marks ---------- */
 
-.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  background: linear-gradient(90deg, var(--c1, var(--faint)) 50%, var(--c2, var(--faint)) 50%);
+  box-shadow: 0 0 0 1px rgba(244, 238, 223, 0.25);
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 50%;
+  background: var(--c1);
+  box-shadow: 0 0 0 2px var(--c2), 0 0 0 3px rgba(244, 238, 223, 0.2);
+}
 .sigil { display: block; flex: none; }
 .sigils { display: flex; gap: 10px; justify-content: center; }
 
@@ -197,24 +214,12 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--brass); outline
 }
 .house .name { font-family: var(--serif); font-size: 1.5rem; font-weight: 700; line-height: 1; }
 .house .blurb { font-size: 0.82rem; line-height: 1.4; color: var(--muted); }
-.house.selected { background: var(--panel-2); border-color: var(--house, var(--brass)); }
+.house.selected { background: var(--panel-2); border-color: var(--house, var(--brass)); box-shadow: inset 0 5px 0 var(--house-2, var(--brass)); }
 
 /* ---------- home ---------- */
 
 .me { display: flex; align-items: center; gap: 14px; }
 .me h1 { font-size: 1.4rem; font-weight: 800; }
-.crest {
-  width: 52px;
-  height: 52px;
-  border-radius: 16px;
-  border: 1px solid var(--house, var(--line));
-  background: var(--panel-2);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
 .stat { background: var(--ink); border-radius: 12px; padding: 12px 6px; text-align: center; }
 .stat b { display: block; font-size: 1.35rem; }
@@ -273,7 +278,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--brass); outline
 .house-card .score b { font-size: 1.1rem; }
 .house-card .score span { font-size: 0.7rem; color: var(--muted); }
 .bar { height: 8px; border-radius: 99px; background: var(--ink); overflow: hidden; }
-.bar > div { height: 100%; border-radius: 99px; }
+.bar > div { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--c1) calc(100% - 12px), var(--c2) calc(100% - 12px)); }
 
 .summary { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); }
 
