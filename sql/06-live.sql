@@ -655,3 +655,43 @@ revoke all on function public.live_find(text), public.live_leave(text),
   public.live_status(bigint, text) from public;
 grant execute on function public.live_find(text), public.live_leave(text),
   public.live_status(bigint, text) to authenticated, anonymous;
+
+-- ---------- the 3-minute limit, enforced when serving questions ----------
+-- A live duel serves no new questions after its 3-minute limit: it settles
+-- instead, and the empty result tells the site to show the result. Without this,
+-- two slow players could finish after the limit and still have every answer count.
+create or replace function private.next_question_for(v_uid text, p_run bigint)
+returns table (q_index smallint, prompt text, options text[], seconds_left numeric)
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_run private.runs%rowtype;
+  v_qid bigint;
+begin
+  select * into v_run from private.runs r
+  where r.id = p_run and r.user_id = v_uid and r.finished_at is null
+  for update;
+  if not found then raise exception 'No open run with that id'; end if;
+
+  if v_run.live_match_id is not null and exists (
+       select 1 from private.live_matches m
+       where m.id = v_run.live_match_id and m.started_at <= now() - interval '3 minutes') then
+    perform private.try_settle_live(v_run.live_match_id);
+    return;
+  end if;
+
+  select s.question_ids[v_run.current_q + 1] into v_qid
+  from private.quiz_sets s where s.id = v_run.set_id;
+
+  -- Same question again if it was already served (a reload doesn't reset the clock)
+  insert into private.answers (run_id, q_index, question_id)
+  values (v_run.id, v_run.current_q, v_qid)
+  on conflict on constraint answers_pkey do nothing;
+
+  return query
+  select a.q_index, q.prompt, q.options,
+         round(greatest(0, 15 - extract(epoch from now() - a.served_at))::numeric, 1)
+  from private.answers a
+  join private.questions q on q.id = a.question_id
+  where a.run_id = v_run.id and a.q_index = v_run.current_q;
+end $$;

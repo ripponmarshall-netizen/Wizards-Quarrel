@@ -411,9 +411,11 @@ function renderLobby() {
       <p class="muted small">Your duels, live or recorded, are practice. Create an account to get a rating, earn points for ${esc(houseById(p.house_id)?.name || 'your house')} and keep everything you've played.</p>
       <button id="saveBtn" class="btn secondary" type="button">Save my progress</button>
     </section>` : ''}
+    <section class="panel stack" id="roundCard"><p class="muted small">Checking tonight's live round…</p></section>
     <div id="lobbyError" class="error hidden"></div>
     <section class="stack" id="boards"></section>`;
   document.getElementById('duelBtn').onclick = startDuel;
+  loadRoundCard(document.getElementById('roundCard'));
   if (p.is_guest) document.getElementById('saveBtn').onclick = () => renderSignIn('create');
   renderBoards(document.getElementById('boards'));
 }
@@ -537,6 +539,202 @@ async function myDuelsBoard() {
   }).join('')}</div>`;
 }
 
+// ---------- scheduled live rounds ----------
+// Every night everyone who joins plays the same 10 questions at the same moment.
+// The server keeps the clock: each question gets 15 seconds to answer, then 5
+// seconds showing the answer. The site just checks in every second.
+
+const ROUND_QUESTIONS = 10;
+
+const clock = (secs) => {
+  const s = Math.max(0, Math.ceil(Number(secs) || 0));
+  if (s >= 3600) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+const roundTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+async function loadRoundCard(el) {
+  let r;
+  try {
+    r = await rpcOne('round_info', withGuest());
+  } catch {
+    el.remove();   // the round is a bonus: never block the lobby on it
+    return;
+  }
+  if (!r || !document.body.contains(el)) return;
+  const lines = {
+    upcoming: [`Live round tonight at ${roundTime(r.starts_at)}`,
+      `Ten questions, everyone at once. Joining opens 10 minutes before.`, 'See the round'],
+    lobby: [`Live round starts in ${clock(r.seconds_left)}`,
+      `${fmt(r.players)} player${Number(r.players) === 1 ? '' : 's'} in so far.`, r.joined ? 'Go to the round' : 'Join the round'],
+    live: ['Live round on now', r.can_join ? 'You can still join for the rest of it.' : 'Joining has closed, but you can watch the leaderboard.',
+      r.joined || r.can_join ? 'Go to the round' : 'Watch the leaderboard'],
+    finished: ["Tonight's round is over", `${fmt(r.players)} player${Number(r.players) === 1 ? '' : 's'} took part.`, 'See the results'],
+  }[r.phase];
+  if (!lines) return el.remove();
+  el.innerHTML = `
+    <h2>${esc(lines[0])}</h2>
+    <p class="muted small">${esc(lines[1])}</p>
+    <button id="roundBtn" class="btn secondary" type="button">${esc(lines[2])}</button>`;
+  document.getElementById('roundBtn').onclick = renderRound;
+}
+
+function renderRound() {
+  clearTimer();
+  stopLivePoll();
+  state.searchId += 1;
+  window.scrollTo(0, 0);
+  const view = { key: null, busy: false, ticks: 0, info: null };
+  app.innerHTML = `
+    <section class="stack">
+      <span class="eyebrow">Live round</span>
+      <div id="roundHead"><p class="muted">Loading…</p></div>
+    </section>
+    <section id="roundPlay" class="stack"></section>
+    <section class="stack">
+      <h3>Leaderboard</h3>
+      <div id="roundBoard" class="stack"><p class="muted small">No one yet.</p></div>
+    </section>
+    <button id="roundBack" class="btn secondary" type="button">Back home</button>
+    <div id="roundError" class="error hidden"></div>`;
+  document.getElementById('roundBack').onclick = route;
+
+  const tick = async () => {
+    if (view.busy) return;
+    view.busy = true;
+    try {
+      const r = await rpcOne('round_info', withGuest());
+      if (!document.getElementById('roundHead') || !r) return;
+      view.info = r;
+      renderRoundHead(r);
+      const key = `${r.phase}:${r.joined}:${r.q_index}:${r.in_reveal}`;
+      const changed = key !== view.key;
+      if (changed) {
+        view.key = key;
+        await renderRoundPlay(r);
+      } else {
+        const t = document.getElementById('roundSecs');
+        if (t) t.textContent = `${Math.ceil(Number(r.seconds_left) || 0)}`;
+      }
+      if (changed || view.ticks % 3 === 0) await renderRoundBoard();
+      view.ticks += 1;
+      if (r.phase === 'finished' && view.ticks > 1) clearTimer();   // results don't change any more
+    } catch (e) {
+      showError('roundError', e);
+    } finally {
+      view.busy = false;
+    }
+  };
+  tick();
+  state.timer = setInterval(tick, 1000);
+}
+
+function renderRoundHead(r) {
+  const head = document.getElementById('roundHead');
+  let html;
+  if (r.phase === 'upcoming') {
+    html = `<h1 class="page-title">Tonight at ${esc(roundTime(r.starts_at))}</h1>
+      <p class="muted">Ten questions, everyone at once. Joining opens 10 minutes before the start, in ${esc(clock(Number(r.seconds_left) - 600))}.</p>`;
+  } else if (r.phase === 'lobby') {
+    html = `<h1 class="page-title">Starting in ${esc(clock(r.seconds_left))}</h1>
+      <p class="muted">${fmt(r.players)} player${Number(r.players) === 1 ? '' : 's'} in. Stay on this screen: the first question appears by itself.</p>`;
+  } else if (r.phase === 'live') {
+    html = `<h1 class="page-title">Question ${r.q_index + 1} of ${ROUND_QUESTIONS}</h1>
+      <p class="muted">${r.joined ? `Your score: <b>${fmt(r.my_score)}</b>` : `${fmt(r.players)} playing.`}</p>`;
+  } else {
+    html = `<h1 class="page-title">Round over</h1>
+      <p class="muted">${r.joined ? `You scored <b>${fmt(r.my_score)}</b>.` : `${fmt(r.players)} took part.`} The next round is tomorrow at ${esc(roundTime(r.starts_at))}.</p>`;
+  }
+  head.innerHTML = html;
+}
+
+async function renderRoundPlay(r) {
+  const play = document.getElementById('roundPlay');
+  if (!play) return;
+  if (!r.joined) {
+    if (r.can_join) {
+      play.innerHTML = `<button id="joinRound" class="btn" type="button">Join the round</button>
+        <p class="muted small center">Rounds have their own leaderboard. They don't change ratings or house points.</p>`;
+      document.getElementById('joinRound').onclick = async (ev) => {
+        ev.target.disabled = true;
+        try {
+          await rpc('round_join', withGuest());
+          play.innerHTML = '<p class="muted center">You\u2019re in.</p>';
+        } catch (e) {
+          ev.target.disabled = false;
+          showError('roundError', e);
+        }
+      };
+    } else {
+      play.innerHTML = '';
+    }
+    return;
+  }
+  if (r.phase !== 'live') {
+    play.innerHTML = r.phase === 'lobby' ? '<p class="muted center">You\u2019re in. Get ready.</p>' : '';
+    return;
+  }
+
+  const q = await rpcOne('round_question', withGuest());
+  if (!q || !document.getElementById('roundPlay')) return;
+  const reveal = q.in_reveal;
+  let verdict = '';
+  if (reveal) {
+    if (q.my_choice == null) verdict = '<p class="verdict bad">No answer</p>';
+    else if (q.my_choice === q.correct_idx) verdict = `<p class="verdict good">Correct! +${q.my_points}</p>`;
+    else verdict = '<p class="verdict bad">Not quite</p>';
+  }
+  const tagText = { book: 'Book', film: 'Film', both: 'Book and film', fantastic_beasts: 'Fantastic Beasts' }[q.source] || '';
+  play.innerHTML = `
+    <div class="row"><span class="muted small">${reveal ? 'Next question in' : 'Time left'}</span>
+      <span class="spacer"><b id="roundSecs">${Math.ceil(Number(q.seconds_left) || 0)}</b> <span class="muted small">s</span></span></div>
+    ${tagText ? `<span class="tag">${esc(tagText)}</span>` : ''}
+    <p class="prompt">${esc(q.prompt)}</p>
+    <div class="options">
+      ${q.options.map((opt, i) => {
+        let cls = '';
+        if (reveal && i === q.correct_idx) cls = 'correct';
+        else if (reveal && i === q.my_choice) cls = 'wrong';
+        else if (!reveal && i === q.my_choice) cls = 'selected';
+        return `<button type="button" class="option ${cls}" data-i="${i}" ${reveal || q.answered ? 'disabled' : ''}><span class="letter">${'ABCD'[i] || i + 1}</span><span>${esc(opt)}</span></button>`;
+      }).join('')}
+    </div>
+    ${verdict}
+    ${!reveal && q.answered ? '<p class="muted center">Locked in. The answer shows when the time is up.</p>' : ''}`;
+  if (reveal || q.answered) return;
+  play.querySelectorAll('.option').forEach((b) => {
+    b.onclick = async () => {
+      play.querySelectorAll('.option').forEach((x) => { x.disabled = true; });
+      b.classList.add('selected');
+      try {
+        await rpc('round_answer', withGuest({ p_q_index: q.q_index, p_choice: Number(b.dataset.i) }));
+        play.insertAdjacentHTML('beforeend', '<p class="muted center">Locked in. The answer shows when the time is up.</p>');
+      } catch (e) {
+        showError('roundError', e);
+      }
+    };
+  });
+}
+
+async function renderRoundBoard() {
+  const el = document.getElementById('roundBoard');
+  if (!el) return;
+  const rows = await rpc('round_board', withGuest());
+  if (!document.getElementById('roundBoard')) return;
+  if (!rows?.length) {
+    el.innerHTML = '<p class="muted small">No one has joined yet.</p>';
+    return;
+  }
+  el.innerHTML = `<div class="list">${rows.map((r) => `
+    <div class="list-row ${r.is_me ? 'me-row' : ''}">
+      <span class="rank">${r.place}</span>
+      ${dot(r.house_id)}
+      <span class="who"><b>${esc(r.display_name)}${r.is_me ? ' (you)' : ''}</b><small>${r.correct} correct</small></span>
+      <span class="num">${fmt(r.score)}</span>
+    </div>`).join('')}</div>`;
+}
+
 // ---------- the duel ----------
 
 // ---------- live matchmaking ----------
@@ -594,7 +792,13 @@ async function startDuel() {
     }
   } catch {
     if (search !== state.searchId) return;
-    // Live matchmaking unavailable: carry on with a recorded duel
+    // A call failed. The server may still have paired us (say the reply was lost),
+    // so ask once more before falling back to a recorded duel.
+    try {
+      const d = await rpcOne('live_leave', withGuest());
+      if (d?.status === 'matched') match = d;
+    } catch { /* live matchmaking unavailable: carry on with a recorded duel */ }
+    if (search !== state.searchId) return;
   }
   if (match) {
     const house = houseById(match.opponent_house)?.name || 'another house';
@@ -746,6 +950,8 @@ async function askQuestion() {
   } catch (e) {
     return showError(null, e);
   }
+  // A live duel past its 3-minute limit serves no question: go to the result
+  if (!q && state.duel.live) return renderLiveWaiting({ run_score: state.duel.myTotal });
   state.duel.current = q;
   let answered = false;
   window.scrollTo(0, 0);
