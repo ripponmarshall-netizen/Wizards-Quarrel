@@ -638,6 +638,13 @@ function startLivePoll() {
     try {
       const s = await rpcOne('live_status', withGuest({ p_run: run }));
       if (!state.duel || state.duel.run !== run || !s) return;
+      if (s.settled) {
+        // The match closed (both finished, or the 3-minute limit): show the result now
+        clearTimer();
+        state.duel.ghostTotal = s.their_score ?? state.duel.ghostTotal;
+        renderResult({ run_score: s.my_score, result: s.result, rating_change: s.rating_change, finished: true });
+        return;
+      }
       state.duel.ghostTotal = s.opponent_score ?? state.duel.ghostTotal;
       state.duel.oppAnswered = s.opponent_answered ?? state.duel.oppAnswered;
       const score = document.getElementById('oppScore');
